@@ -20,6 +20,7 @@ export {
   utf8Encode,
 } from "./encoding.js";
 export {
+  computeEnvelopeSha256,
   createVaultEnvelope,
   decryptBackup,
   decryptVaultEnvelope,
@@ -27,6 +28,7 @@ export {
   encryptVaultEnvelope,
   openVaultEnvelope,
   sealVaultEnvelopeWithKey,
+  verifyBackupChecksum,
   type CreatedVaultResult,
   type EncryptBackupOptions,
   type EncryptEnvelopeOptions,

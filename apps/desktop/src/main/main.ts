@@ -36,7 +36,7 @@ function createMainWindow(): { window: BrowserWindow; allowedOrigin: string } {
   const vaultStorage = createLocalVaultStorage(app.getPath("userData"));
 
   applySessionSecurityPolicies(session.defaultSession);
-  registerIpcHandlers(config.allowedOrigin, vaultStorage);
+  registerIpcHandlers(config.allowedOrigin, vaultStorage, () => mainWindow);
 
   const window = new BrowserWindow({
     width: 1200,

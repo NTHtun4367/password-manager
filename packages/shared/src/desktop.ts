@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { encryptedVaultEnvelopeSchema } from "./schemas/vault.js";
+import {
+  encryptedVaultEnvelopeSchema,
+  type EncryptedBackup,
+} from "./schemas/vault.js";
 
 /**
  * Explicit allowlist of IPC channels exposed between Electron main and preload.
@@ -14,6 +17,8 @@ export const DESKTOP_IPC_CHANNELS = {
   vaultWriteEncrypted: "vault:writeEncrypted",
   clipboardCopySecret: "vault:clipboardCopySecret",
   clipboardClearIfMatches: "vault:clipboardClearIfMatches",
+  backupSave: "vault:backupSave",
+  backupOpen: "vault:backupOpen",
   systemLock: "vault:systemLock",
 } as const;
 
@@ -63,10 +68,37 @@ export interface DesktopClipboardBridge {
   clearIfMatches: () => Promise<void>;
 }
 
+export const backupSaveResultSchema = z.strictObject({
+  canceled: z.boolean(),
+  fileName: z.string().min(1).max(255).optional(),
+});
+export type BackupSaveResult = z.infer<typeof backupSaveResultSchema>;
+
+export const backupOpenResultSchema = z.discriminatedUnion("canceled", [
+  z.strictObject({
+    canceled: z.literal(true),
+  }),
+  z.strictObject({
+    canceled: z.literal(false),
+    fileName: z.string().min(1).max(255),
+    rawJson: z.string().min(1),
+  }),
+]);
+export type BackupOpenResult = z.infer<typeof backupOpenResultSchema>;
+
+export interface DesktopBackupBridge {
+  saveEncrypted: (
+    backup: EncryptedBackup,
+    suggestedFileName?: string,
+  ) => Promise<BackupSaveResult>;
+  openEncrypted: () => Promise<BackupOpenResult>;
+}
+
 export interface DesktopBridge {
   getAppInfo: () => Promise<DesktopAppInfo>;
   ping: () => Promise<"pong">;
   vault: DesktopVaultStorageBridge;
   clipboard: DesktopClipboardBridge;
+  backup: DesktopBackupBridge;
   onSystemLock: (listener: (reason: SystemLockReason) => void) => () => void;
 }

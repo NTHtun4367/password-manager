@@ -239,7 +239,7 @@ Encrypted inside `envelope.ciphertext` as UTF-8 JSON. **Never** persisted or tra
 
 Supported entry `kind` variants in v1: `"login"`, `"secure_note"`, `"card"`, and `"identity"`. Entry URIs only permit `http:` or `https:` schemes to mitigate `javascript:`/`data:` injection.
 
-### 6.3 Encrypted Backup Format (`encryptedBackupSchema`)
+### 6.3 Encrypted Backup Format (`encryptedBackupSchema`, `.pmvault.json`)
 
 ```json
 {
@@ -247,6 +247,7 @@ Supported entry `kind` variants in v1: `"login"`, `"secure_note"`, `"card"`, and
   "version": 1,
   "createdAt": "2026-12-29T16:30:00.000Z",
   "entryCount": 1,
+  "envelopeSha256": "<64-char lowercase hex SHA-256 of canonical envelope JSON>",
   "envelope": {
     "version": 1,
     "kdf": "argon2id",
@@ -264,6 +265,7 @@ Supported entry `kind` variants in v1: `"login"`, `"secure_note"`, `"card"`, and
 }
 ```
 
+- `envelopeSha256` is computed over the canonical fixed-key-order JSON serialization of `envelope` (`version`, `kdf`, `kdfParams.{memoryKiB,iterations,parallelism}`, `salt`, `cipher`, `nonce`, `ciphertext`, `tag`) and verified in constant time **before** running Argon2id during restore.
 - `entryCount` and `createdAt` live outside the ciphertext solely to support pre-decryption backup inspection and integrity binding via backup AAD. See [threat-model.md](./threat-model.md) Section 5 for the metadata visibility tradeoff.
 - After decrypting `backup.envelope` and validating `vaultPayloadSchema`, clients **must** assert `payload.entries.length === backup.entryCount` and reject the backup on mismatch.
 

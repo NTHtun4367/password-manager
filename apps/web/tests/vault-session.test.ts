@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ARGON2ID_FAST_TEST_PROFILE,
   createVaultEnvelope,
+  decryptBackup,
+  encryptBackup,
   openVaultEnvelope,
   sealVaultEnvelopeWithKey,
   type CreatedVaultResult,
@@ -34,6 +36,8 @@ function createSpyCryptoOps() {
       return result;
     },
     sealVaultEnvelopeWithKey,
+    encryptBackup,
+    decryptBackup,
   };
 
   return { cryptoOps, capturedKeys };

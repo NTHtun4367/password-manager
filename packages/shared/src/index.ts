@@ -10,10 +10,15 @@ export {
 export {
   DESKTOP_IPC_CHANNELS,
   LOCAL_VAULT_FORMAT,
+  backupOpenResultSchema,
+  backupSaveResultSchema,
   desktopAppInfoSchema,
   localVaultRecordSchema,
   systemLockReasonSchema,
+  type BackupOpenResult,
+  type BackupSaveResult,
   type DesktopAppInfo,
+  type DesktopBackupBridge,
   type DesktopBridge,
   type DesktopClipboardBridge,
   type DesktopIpcChannel,
@@ -34,6 +39,7 @@ export {
 export {
   ARGON2ID_DEFAULTS,
   ARGON2ID_LIMITS,
+  BACKUP_FILE_EXTENSION,
   BACKUP_FORMAT,
   CRYPTO_BYTE_LENGTHS,
   CRYPTO_VERSION,

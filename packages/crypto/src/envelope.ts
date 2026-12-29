@@ -1,3 +1,4 @@
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   BACKUP_FORMAT,
   CRYPTO_BYTE_LENGTHS,
@@ -30,7 +31,7 @@ import {
   deriveVaultKeysAsync,
   validateArgon2idParams,
 } from "./kdf.js";
-import { zeroizeAll } from "./memory.js";
+import { constantTimeEqual, zeroizeAll } from "./memory.js";
 import type { VaultAadContext } from "./types.js";
 
 export interface EncryptEnvelopeOptions {
@@ -431,6 +432,46 @@ export async function sealVaultEnvelopeWithKey(
   }
 }
 
+function toLowerHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const byte of bytes) {
+    out += byte.toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+/**
+ * Computes the canonical SHA-256 integrity digest of an encrypted vault envelope
+ * using a fixed key order so verification is invariant to JSON whitespace or key order.
+ */
+export function computeEnvelopeSha256(envelope: EncryptedVaultEnvelope): string {
+  const canonical = JSON.stringify({
+    version: envelope.version,
+    kdf: envelope.kdf,
+    kdfParams: {
+      memoryKiB: envelope.kdfParams.memoryKiB,
+      iterations: envelope.kdfParams.iterations,
+      parallelism: envelope.kdfParams.parallelism,
+    },
+    salt: envelope.salt,
+    cipher: envelope.cipher,
+    nonce: envelope.nonce,
+    ciphertext: envelope.ciphertext,
+    tag: envelope.tag,
+  });
+  return toLowerHex(sha256(utf8Encode(canonical)));
+}
+
+/**
+ * Verifies a backup's outer SHA-256 integrity checksum in constant time before
+ * invoking expensive Argon2id key derivation.
+ */
+export function verifyBackupChecksum(backup: EncryptedBackup): boolean {
+  const expected = utf8Encode(computeEnvelopeSha256(backup.envelope));
+  const actual = utf8Encode(backup.envelopeSha256);
+  return constantTimeEqual(expected, actual);
+}
+
 /**
  * Encrypts a VaultPayload into an offline EncryptedBackup using an independent
  * salt and HKDF context ("vaultzero/v1/backup-encryption-key").
@@ -474,21 +515,24 @@ export async function encryptBackup(
       aad,
     );
 
+    const envelope: EncryptedVaultEnvelope = {
+      version: CRYPTO_VERSION,
+      kdf: "argon2id",
+      kdfParams,
+      salt: encodeBase64Url(salt),
+      cipher: "aes-256-gcm",
+      nonce: encodeBase64Url(nonce),
+      ciphertext: encodeBase64Url(ciphertext),
+      tag: encodeBase64Url(tag),
+    };
+
     const backup: EncryptedBackup = {
       format: BACKUP_FORMAT,
       version: CRYPTO_VERSION,
       createdAt,
       entryCount,
-      envelope: {
-        version: CRYPTO_VERSION,
-        kdf: "argon2id",
-        kdfParams,
-        salt: encodeBase64Url(salt),
-        cipher: "aes-256-gcm",
-        nonce: encodeBase64Url(nonce),
-        ciphertext: encodeBase64Url(ciphertext),
-        tag: encodeBase64Url(tag),
-      },
+      envelopeSha256: computeEnvelopeSha256(envelope),
+      envelope,
     };
 
     return parseBackupStrict(backup);
@@ -498,13 +542,21 @@ export async function encryptBackup(
 }
 
 /**
- * Decrypts and strictly verifies an offline EncryptedBackup, asserting entryCount matches.
+ * Decrypts and strictly verifies an offline EncryptedBackup:
+ * schema -> SHA-256 checksum -> AAD + AES-256-GCM tag -> payload schema & entryCount.
  */
 export async function decryptBackup(
   rawBackup: unknown,
   backupPassphrase: string,
 ): Promise<VaultPayload> {
   const backup = parseBackupStrict(rawBackup);
+
+  if (!verifyBackupChecksum(backup)) {
+    throw new CryptoValidationError(
+      "Backup integrity checksum mismatch: file appears corrupted or tampered with.",
+    );
+  }
+
   const { envelope } = backup;
 
   const salt = decodeBase64Url(envelope.salt);

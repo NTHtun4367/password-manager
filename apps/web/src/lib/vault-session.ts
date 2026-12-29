@@ -1,11 +1,16 @@
 import {
   ARGON2ID_PRODUCTION_PROFILE,
   CryptoAuthenticationError,
+  CryptoUnsupportedVersionError,
+  CryptoValidationError,
   createVaultEnvelope,
+  decryptBackup,
+  encryptBackup,
   openVaultEnvelope,
   sealVaultEnvelopeWithKey,
   zeroize,
   type CreatedVaultResult,
+  type EncryptBackupOptions,
   type EncryptEnvelopeOptions,
   type VaultAadContext,
   type VaultSessionMaterial,
@@ -15,12 +20,14 @@ import {
   LOCAL_VAULT_FORMAT,
   vaultPayloadSchema,
   type Argon2idParams,
+  type EncryptedBackup,
   type EncryptedVaultEnvelope,
   type LocalVaultRecord,
   type SystemLockReason,
   type VaultEntry,
   type VaultPayload,
 } from "@vaultzero/shared";
+import { mergeVaultEntries, parseAndValidateBackupJson } from "./backup";
 import {
   buildLoginVaultEntry,
   type VaultLoginEntryInput,
@@ -77,7 +84,18 @@ export interface VaultCryptoOperations {
     kdfParams: Argon2idParams,
     context: VaultAadContext,
   ) => Promise<EncryptedVaultEnvelope>;
+  encryptBackup: (
+    payload: VaultPayload,
+    backupPassphrase: string,
+    options?: EncryptBackupOptions,
+  ) => Promise<EncryptedBackup>;
+  decryptBackup: (
+    rawBackup: unknown,
+    backupPassphrase: string,
+  ) => Promise<VaultPayload>;
 }
+
+export type RestoreBackupMode = "replace" | "merge";
 
 export interface VaultSessionManagerOptions {
   storage: VaultStorageAdapter;
@@ -135,6 +153,8 @@ export class VaultSessionManager {
       createVaultEnvelope,
       openVaultEnvelope,
       sealVaultEnvelopeWithKey,
+      encryptBackup,
+      decryptBackup,
     };
 
     if (options.subscribeSystemLock) {
@@ -508,6 +528,191 @@ export class VaultSessionManager {
 
     const nextEntries = currentEntries.filter((entry) => entry.id !== id);
     return this.#commitEntries(nextEntries);
+  }
+
+  /**
+   * Produces a versioned, checksummed EncryptedBackup using an independent salt
+   * and HKDF backup key context. Never writes or returns plaintext exports.
+   */
+  async exportBackup(
+    backupPassphrase: string,
+    confirmPassphrase: string,
+  ): Promise<{ ok: true; backup: EncryptedBackup } | { ok: false; error: string }> {
+    if (this.#status !== "unlocked" || !this.#decryptedPayload) {
+      return { ok: false, error: "Unlock the vault before exporting a backup." };
+    }
+    if (this.#isBusy) {
+      return { ok: false, error: "Another vault operation is in progress." };
+    }
+    if (backupPassphrase.length < MIN_MASTER_PASSWORD_LENGTH) {
+      return {
+        ok: false,
+        error: `Backup password must be at least ${MIN_MASTER_PASSWORD_LENGTH} characters long.`,
+      };
+    }
+    if (backupPassphrase !== confirmPassphrase) {
+      return { ok: false, error: "Backup password confirmation does not match." };
+    }
+
+    this.#isBusy = true;
+    this.#error = null;
+    this.#emit();
+
+    try {
+      const backup = await this.#cryptoOps.encryptBackup(
+        this.#decryptedPayload,
+        backupPassphrase,
+        { kdfParams: this.#kdfParams },
+      );
+      this.#scheduleInactivityTimer();
+      return { ok: true, backup };
+    } catch {
+      return { ok: false, error: "Failed to create encrypted backup." };
+    } finally {
+      this.#isBusy = false;
+      this.#emit();
+    }
+  }
+
+  /**
+   * Validates and decrypts a `.pmvault.json` backup before modifying the active vault.
+   * - When unlocked: merges or replaces entries under the active Vault Encryption Key.
+   * - When locked or needs_setup: replaces the local vault encrypted under backupPassphrase.
+   * Corrupted files, unsupported versions, checksum mismatches, and wrong passwords
+   * leave the existing vault untouched.
+   */
+  async restoreFromBackup(
+    rawJson: string,
+    backupPassphrase: string,
+    mode: RestoreBackupMode,
+  ): Promise<{ ok: true; restoredCount: number } | { ok: false; error: string }> {
+    if (this.#isBusy) {
+      return { ok: false, error: "Another vault operation is in progress." };
+    }
+
+    const parsed = parseAndValidateBackupJson(rawJson);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    if (backupPassphrase.length === 0) {
+      return { ok: false, error: "Enter the backup password to verify and restore." };
+    }
+
+    this.#isBusy = true;
+    this.#error = null;
+    this.#emit();
+
+    let restoredPayload: VaultPayload;
+    try {
+      restoredPayload = await this.#cryptoOps.decryptBackup(
+        parsed.backup,
+        backupPassphrase,
+      );
+    } catch (error) {
+      this.#isBusy = false;
+      this.#emit();
+      if (error instanceof CryptoUnsupportedVersionError) {
+        return { ok: false, error: error.message };
+      }
+      if (error instanceof CryptoValidationError) {
+        return { ok: false, error: error.message };
+      }
+      if (error instanceof CryptoAuthenticationError) {
+        return {
+          ok: false,
+          error:
+            "Unable to decrypt backup. Please check the backup password or file integrity.",
+        };
+      }
+      return {
+        ok: false,
+        error:
+          "Unable to decrypt backup. Please check the backup password or file integrity.",
+      };
+    }
+
+    // Unlocked flow: merge or replace under the active in-memory Vault Encryption Key.
+    if (this.#status === "unlocked" && this.#decryptedPayload && this.#vaultEncryptionKey) {
+      this.#isBusy = false;
+      this.#emit();
+
+      let nextEntries: VaultEntry[];
+      if (mode === "merge") {
+        const merged = mergeVaultEntries(
+          this.#decryptedPayload.entries,
+          restoredPayload.entries,
+        );
+        if (!merged.ok) {
+          return merged;
+        }
+        nextEntries = merged.entries;
+      } else {
+        nextEntries = restoredPayload.entries;
+      }
+
+      const committed = await this.#commitEntries(nextEntries);
+      if (!committed.ok) {
+        return committed;
+      }
+      return { ok: true, restoredCount: restoredPayload.entries.length };
+    }
+
+    // Locked / setup recovery flow: replace local vault encrypted under backupPassphrase.
+    let createdKey: Uint8Array<ArrayBuffer> | null = null;
+    try {
+      const existingRecord = await this.#storage.readEncrypted();
+      const accountId =
+        existingRecord?.accountId ?? `local-${globalThis.crypto.randomUUID()}`;
+      const vaultId =
+        existingRecord?.vaultId ?? `vault-${globalThis.crypto.randomUUID()}`;
+      const nextRevision = existingRecord ? existingRecord.revision + 1 : 1;
+
+      const created = await this.#cryptoOps.createVaultEnvelope(
+        restoredPayload,
+        backupPassphrase,
+        { accountId, vaultId, revision: nextRevision },
+        { kdfParams: this.#kdfParams },
+      );
+      createdKey = created.vaultEncryptionKey;
+
+      const record: LocalVaultRecord = {
+        format: LOCAL_VAULT_FORMAT,
+        version: CRYPTO_VERSION,
+        accountId,
+        vaultId,
+        revision: nextRevision,
+        updatedAt: new Date().toISOString(),
+        envelope: created.envelope,
+      };
+
+      await this.#storage.writeEncrypted(record);
+
+      this.#wipeSecrets();
+      this.#vaultEncryptionKey = createdKey;
+      createdKey = null;
+      this.#salt = created.salt;
+      this.#activeKdfParams = created.kdfParams;
+      this.#accountId = accountId;
+      this.#vaultId = vaultId;
+      this.#decryptedPayload = created.payload;
+      this.#vaultExists = true;
+      this.#revision = nextRevision;
+      this.#lastLockReason = null;
+      this.#status = "unlocked";
+      this.#scheduleInactivityTimer();
+      return { ok: true, restoredCount: restoredPayload.entries.length };
+    } catch {
+      if (createdKey !== null) {
+        zeroize(createdKey);
+      }
+      return {
+        ok: false,
+        error: "Failed to save restored vault. Your existing vault was not changed.",
+      };
+    } finally {
+      this.#isBusy = false;
+      this.#emit();
+    }
   }
 
   /**

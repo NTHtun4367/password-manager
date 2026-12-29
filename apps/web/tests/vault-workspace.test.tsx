@@ -81,6 +81,8 @@ describe("VaultWorkspace component", () => {
         onAddEntry={async () => ({ ok: true, id: "new-id" })}
         onUpdateEntry={async () => ({ ok: true })}
         onDeleteEntry={async () => ({ ok: true })}
+        onExportBackup={async () => ({ ok: false, error: "unused" })}
+        onRestoreBackup={async () => ({ ok: true, restoredCount: 0 })}
         onCopySecret={onCopySecret}
         onClearClipboard={vi.fn()}
         onLock={vi.fn()}
@@ -118,12 +120,12 @@ describe("VaultWorkspace component", () => {
   });
 
   it("supports creating an entry with the integrated password generator and confirming deletion", async () => {
-    const onAddEntry = vi.fn(
-      async (_input: VaultLoginEntryInput) => ({
-        ok: true as const,
-        id: "770e8400-e29b-41d4-a716-446655440002",
-      }),
-    );
+    const onAddEntry = vi.fn<
+      (input: VaultLoginEntryInput) => Promise<{ ok: true; id: string }>
+    >(async () => ({
+      ok: true,
+      id: "770e8400-e29b-41d4-a716-446655440002",
+    }));
     const onDeleteEntry = vi.fn(async () => ({ ok: true as const }));
 
     render(
@@ -137,6 +139,8 @@ describe("VaultWorkspace component", () => {
         onAddEntry={onAddEntry}
         onUpdateEntry={async () => ({ ok: true })}
         onDeleteEntry={onDeleteEntry}
+        onExportBackup={async () => ({ ok: false, error: "unused" })}
+        onRestoreBackup={async () => ({ ok: true, restoredCount: 0 })}
         onCopySecret={vi.fn()}
         onClearClipboard={vi.fn()}
         onLock={vi.fn()}

@@ -214,6 +214,7 @@ describe("AES-256-GCM test vectors, roundtrips, tampering, and nonce uniqueness"
 
     expect(backup.format).toBe("vaultzero-backup");
     expect(backup.entryCount).toBe(samplePayload.entries.length);
+    expect(backup.envelopeSha256).toMatch(/^[0-9a-f]{64}$/);
 
     const restored = await decryptBackup(backup, backupPassphrase);
     expect(restored).toEqual(samplePayload);
@@ -222,6 +223,33 @@ describe("AES-256-GCM test vectors, roundtrips, tampering, and nonce uniqueness"
     await expect(decryptBackup(backup, "wrong-backup-passphrase")).rejects.toThrow(
       CryptoAuthenticationError,
     );
+
+    // Tampered checksum or envelope fails closed before KDF.
+    await expect(
+      decryptBackup(
+        {
+          ...backup,
+          envelopeSha256:
+            backup.envelopeSha256[0] === "0"
+              ? `1${backup.envelopeSha256.slice(1)}`
+              : `0${backup.envelopeSha256.slice(1)}`,
+        },
+        backupPassphrase,
+      ),
+    ).rejects.toThrow(CryptoValidationError);
+
+    await expect(
+      decryptBackup(
+        {
+          ...backup,
+          envelope: {
+            ...backup.envelope,
+            ciphertext: flipByte(backup.envelope.ciphertext, 0),
+          },
+        },
+        backupPassphrase,
+      ),
+    ).rejects.toThrow(CryptoValidationError);
 
     // Tampered header metadata invalidates backup AAD.
     await expect(

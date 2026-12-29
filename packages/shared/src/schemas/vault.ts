@@ -7,6 +7,7 @@ import { z } from "zod";
  */
 export const CRYPTO_VERSION = 1 as const;
 export const BACKUP_FORMAT = "vaultzero-backup" as const;
+export const BACKUP_FILE_EXTENSION = ".pmvault.json" as const;
 
 export const ARGON2ID_DEFAULTS = {
   memoryKiB: 65_536,
@@ -300,6 +301,11 @@ export const encryptedBackupSchema = z.strictObject({
   version: cryptoVersionSchema,
   createdAt: isoUtcTimestampSchema,
   entryCount: z.number().int().min(0).max(VAULT_LIMITS.maxEntries),
+  envelopeSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/, {
+      error: "envelopeSha256 must be a 64-character lowercase hexadecimal SHA-256 digest.",
+    }),
   envelope: encryptedVaultEnvelopeSchema,
 });
 

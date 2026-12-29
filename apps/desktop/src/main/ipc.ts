@@ -1,13 +1,28 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { app, clipboard, ipcMain, type IpcMainInvokeEvent } from "electron";
+import {
+  app,
+  clipboard,
+  dialog,
+  ipcMain,
+  type BrowserWindow,
+  type IpcMainInvokeEvent,
+} from "electron";
 import {
   DESKTOP_IPC_CHANNELS,
   VAULT_LIMITS,
   desktopAppInfoSchema,
+  encryptedBackupSchema,
   localVaultRecordSchema,
+  type BackupOpenResult,
+  type BackupSaveResult,
   type DesktopAppInfo,
   type LocalVaultRecord,
 } from "@vaultzero/shared";
+import {
+  readBackupFileRaw,
+  sanitizeBackupFileName,
+  writeEncryptedBackupFile,
+} from "./backup-files.js";
 import { isAllowedOrigin } from "./security.js";
 import type { LocalVaultStorage } from "./vault-storage.js";
 
@@ -32,6 +47,7 @@ function hashSecretForComparison(text: string): Buffer {
 export function registerIpcHandlers(
   allowedOrigin: string,
   vaultStorage: LocalVaultStorage,
+  getMainWindow: () => BrowserWindow | null = () => null,
 ): void {
   // Store only a SHA-256 digest of the last secret copied via IPC so the main
   // process never retains plaintext secrets and never wipes unrelated clipboard data.
@@ -118,4 +134,71 @@ export function registerIpcHandlers(
     lastCopiedDigest.fill(0);
     lastCopiedDigest = null;
   });
+
+  ipcMain.removeHandler(DESKTOP_IPC_CHANNELS.backupSave);
+  ipcMain.handle(
+    DESKTOP_IPC_CHANNELS.backupSave,
+    async (
+      event,
+      rawBackup: unknown,
+      suggestedFileName: unknown,
+    ): Promise<BackupSaveResult> => {
+      assertTrustedIpcSender(event, allowedOrigin);
+
+      const parsed = encryptedBackupSchema.safeParse(rawBackup);
+      if (!parsed.success) {
+        throw new Error("Refusing to save invalid encrypted backup payload.");
+      }
+
+      const defaultPath = sanitizeBackupFileName(
+        typeof suggestedFileName === "string" ? suggestedFileName : undefined,
+      );
+      const parent = getMainWindow();
+      const dialogOptions = {
+        title: "Export Encrypted Vault Backup",
+        defaultPath,
+        filters: [
+          { name: "VaultZero Encrypted Backup", extensions: ["pmvault.json", "json"] },
+        ],
+      };
+      const result = parent
+        ? await dialog.showSaveDialog(parent, dialogOptions)
+        : await dialog.showSaveDialog(dialogOptions);
+
+      if (result.canceled || !result.filePath) {
+        return { canceled: true };
+      }
+
+      const savedFileName = await writeEncryptedBackupFile(result.filePath, parsed.data);
+      return { canceled: false, fileName: savedFileName };
+    },
+  );
+
+  ipcMain.removeHandler(DESKTOP_IPC_CHANNELS.backupOpen);
+  ipcMain.handle(
+    DESKTOP_IPC_CHANNELS.backupOpen,
+    async (event): Promise<BackupOpenResult> => {
+      assertTrustedIpcSender(event, allowedOrigin);
+
+      const parent = getMainWindow();
+      const dialogOptions = {
+        title: "Import Encrypted Vault Backup",
+        properties: ["openFile" as const],
+        filters: [
+          { name: "VaultZero Encrypted Backup", extensions: ["json"] },
+        ],
+      };
+      const result = parent
+        ? await dialog.showOpenDialog(parent, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+
+      const selectedPath = result.filePaths[0];
+      if (result.canceled || !selectedPath) {
+        return { canceled: true };
+      }
+
+      const { fileName, rawJson } = await readBackupFileRaw(selectedPath);
+      return { canceled: false, fileName, rawJson };
+    },
+  );
 }

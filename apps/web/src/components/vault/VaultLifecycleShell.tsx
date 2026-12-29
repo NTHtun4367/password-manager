@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, KeyRound, Lock, ShieldCheck } from "lucide-react";
+import { AlertTriangle, KeyRound, Lock, ShieldCheck, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -27,6 +27,7 @@ import {
   createDesktopVaultStorage,
   createMemoryVaultStorage,
 } from "@/lib/vault-storage";
+import { RestoreBackupDialog } from "./BackupDialogs";
 import { VaultWorkspace } from "./VaultWorkspace";
 
 const INITIAL_SNAPSHOT: VaultSessionSnapshot = Object.freeze({
@@ -59,6 +60,7 @@ export function VaultLifecycleShell() {
   const [clipboardStatus, setClipboardStatus] = useState<ClipboardStatus | null>(
     null,
   );
+  const [showRestoreDialog, setShowRestoreDialog] = useState(false);
   const lastActivityAtRef = useRef(0);
 
   const subscribe = useCallback((listener: () => void) => {
@@ -278,12 +280,37 @@ export function VaultLifecycleShell() {
               <span className="font-mono text-xs text-muted-foreground">
                 Storage: {storageLabel}
               </span>
-              <Button type="submit" disabled={snapshot.isBusy}>
-                {snapshot.isBusy ? "Deriving Key & Encrypting…" : "Create Vault"}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowRestoreDialog(true)}
+                  disabled={snapshot.isBusy}
+                >
+                  <Upload className="size-4" aria-hidden="true" />
+                  Restore backup
+                </Button>
+                <Button type="submit" disabled={snapshot.isBusy}>
+                  {snapshot.isBusy ? "Deriving Key & Encrypting…" : "Create Vault"}
+                </Button>
+              </div>
             </div>
           </form>
         </CardContent>
+        {showRestoreDialog ? (
+          <RestoreBackupDialog
+            isBusy={snapshot.isBusy}
+            isVaultUnlocked={false}
+            onRestore={async (rawJson, backupPassphrase, mode) => {
+              const manager = managerRef.current;
+              if (!manager) {
+                return { ok: false, error: "Vault session is unavailable." };
+              }
+              return manager.restoreFromBackup(rawJson, backupPassphrase, mode);
+            }}
+            onClose={() => setShowRestoreDialog(false)}
+          />
+        ) : null}
       </Card>
     );
   }
@@ -333,12 +360,37 @@ export function VaultLifecycleShell() {
               <span className="font-mono text-xs text-muted-foreground">
                 Storage: {storageLabel}
               </span>
-              <Button type="submit" disabled={snapshot.isBusy}>
-                {snapshot.isBusy ? "Unlocking…" : "Unlock Vault"}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowRestoreDialog(true)}
+                  disabled={snapshot.isBusy}
+                >
+                  <Upload className="size-4" aria-hidden="true" />
+                  Restore backup
+                </Button>
+                <Button type="submit" disabled={snapshot.isBusy}>
+                  {snapshot.isBusy ? "Unlocking…" : "Unlock Vault"}
+                </Button>
+              </div>
             </div>
           </form>
         </CardContent>
+        {showRestoreDialog ? (
+          <RestoreBackupDialog
+            isBusy={snapshot.isBusy}
+            isVaultUnlocked={false}
+            onRestore={async (rawJson, backupPassphrase, mode) => {
+              const manager = managerRef.current;
+              if (!manager) {
+                return { ok: false, error: "Vault session is unavailable." };
+              }
+              return manager.restoreFromBackup(rawJson, backupPassphrase, mode);
+            }}
+            onClose={() => setShowRestoreDialog(false)}
+          />
+        ) : null}
       </Card>
     );
   }
@@ -372,6 +424,20 @@ export function VaultLifecycleShell() {
             return { ok: false, error: "Vault session is unavailable." };
           }
           return manager.deleteEntry(id);
+        }}
+        onExportBackup={async (backupPassphrase, confirmPassphrase) => {
+          const manager = managerRef.current;
+          if (!manager) {
+            return { ok: false, error: "Vault session is unavailable." };
+          }
+          return manager.exportBackup(backupPassphrase, confirmPassphrase);
+        }}
+        onRestoreBackup={async (rawJson, backupPassphrase, mode) => {
+          const manager = managerRef.current;
+          if (!manager) {
+            return { ok: false, error: "Vault session is unavailable." };
+          }
+          return manager.restoreFromBackup(rawJson, backupPassphrase, mode);
         }}
         onCopySecret={(value, label) => {
           void clipboardRef.current?.copySecret(value, label);

@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import {
   Copy,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -13,8 +14,9 @@ import {
   Star,
   Trash2,
   Unlock,
+  Upload,
 } from "lucide-react";
-import type { VaultEntry } from "@vaultzero/shared";
+import type { EncryptedBackup, VaultEntry } from "@vaultzero/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +28,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import type { ClipboardStatus } from "@/lib/clipboard";
+import type { RestoreBackupMode } from "@/lib/vault-session";
 import {
   ALL_CATEGORIES,
   filterVaultEntries,
@@ -35,6 +38,7 @@ import {
   type LoginVaultEntry,
   type VaultLoginEntryInput,
 } from "@/lib/vault-entries";
+import { ExportBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
 import { EntryFormDialog } from "./EntryFormDialog";
 
 export interface VaultWorkspaceProps {
@@ -54,6 +58,15 @@ export interface VaultWorkspaceProps {
   onDeleteEntry: (
     id: string,
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onExportBackup: (
+    backupPassphrase: string,
+    confirmPassphrase: string,
+  ) => Promise<{ ok: true; backup: EncryptedBackup } | { ok: false; error: string }>;
+  onRestoreBackup: (
+    rawJson: string,
+    backupPassphrase: string,
+    mode: RestoreBackupMode,
+  ) => Promise<{ ok: true; restoredCount: number } | { ok: false; error: string }>;
   onCopySecret: (value: string, label: string) => void;
   onClearClipboard: () => void;
   onLock: () => void;
@@ -91,6 +104,8 @@ export function VaultWorkspace({
   onAddEntry,
   onUpdateEntry,
   onDeleteEntry,
+  onExportBackup,
+  onRestoreBackup,
   onCopySecret,
   onClearClipboard,
   onLock,
@@ -100,6 +115,9 @@ export function VaultWorkspace({
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [revealedEntryId, setRevealedEntryId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [backupDialog, setBackupDialog] = useState<"closed" | "export" | "restore">(
+    "closed",
+  );
   const [dialogState, setDialogState] = useState<
     | { mode: "closed" }
     | { mode: "create" }
@@ -174,7 +192,25 @@ export function VaultWorkspace({
                 {revision ?? "-"} · {storageLabel}
               </CardDescription>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setBackupDialog("export")}
+                disabled={isBusy}
+              >
+                <Download className="size-4" aria-hidden="true" />
+                Export
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setBackupDialog("restore")}
+                disabled={isBusy}
+              >
+                <Upload className="size-4" aria-hidden="true" />
+                Restore
+              </Button>
               <Button
                 size="sm"
                 onClick={() => setDialogState({ mode: "create" })}
@@ -559,6 +595,21 @@ export function VaultWorkspace({
           onSubmit={(input) => handleSaveEdit(dialogState.entry.id, input)}
           onCancel={() => setDialogState({ mode: "closed" })}
           onCopyGenerated={(pw) => onCopySecret(pw, "Generated password")}
+        />
+      ) : null}
+
+      {backupDialog === "export" ? (
+        <ExportBackupDialog
+          isBusy={isBusy}
+          onExport={onExportBackup}
+          onClose={() => setBackupDialog("closed")}
+        />
+      ) : backupDialog === "restore" ? (
+        <RestoreBackupDialog
+          isBusy={isBusy}
+          isVaultUnlocked
+          onRestore={onRestoreBackup}
+          onClose={() => setBackupDialog("closed")}
         />
       ) : null}
     </div>

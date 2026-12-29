@@ -2,11 +2,17 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import {
   DESKTOP_IPC_CHANNELS,
   VAULT_LIMITS,
+  backupOpenResultSchema,
+  backupSaveResultSchema,
   desktopAppInfoSchema,
+  encryptedBackupSchema,
   localVaultRecordSchema,
   systemLockReasonSchema,
+  type BackupOpenResult,
+  type BackupSaveResult,
   type DesktopAppInfo,
   type DesktopBridge,
+  type EncryptedBackup,
   type LocalVaultRecord,
   type SystemLockReason,
 } from "@vaultzero/shared";
@@ -63,6 +69,24 @@ const desktopBridge: DesktopBridge = {
     },
     clearIfMatches: async (): Promise<void> => {
       await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.clipboardClearIfMatches);
+    },
+  }),
+  backup: Object.freeze({
+    saveEncrypted: async (
+      backup: EncryptedBackup,
+      suggestedFileName?: string,
+    ): Promise<BackupSaveResult> => {
+      const validated = encryptedBackupSchema.parse(backup);
+      const result: unknown = await ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.backupSave,
+        validated,
+        typeof suggestedFileName === "string" ? suggestedFileName : undefined,
+      );
+      return backupSaveResultSchema.parse(result);
+    },
+    openEncrypted: async (): Promise<BackupOpenResult> => {
+      const result: unknown = await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.backupOpen);
+      return backupOpenResultSchema.parse(result);
     },
   }),
   onSystemLock: (listener: (reason: SystemLockReason) => void): (() => void) => {
