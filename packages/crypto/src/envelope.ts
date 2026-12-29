@@ -1,0 +1,361 @@
+import {
+  BACKUP_FORMAT,
+  CRYPTO_BYTE_LENGTHS,
+  CRYPTO_VERSION,
+  encryptedBackupSchema,
+  encryptedVaultEnvelopeSchema,
+  vaultPayloadSchema,
+  type Argon2idParams,
+  type EncryptedBackup,
+  type EncryptedVaultEnvelope,
+  type VaultPayload,
+} from "@vaultzero/shared";
+import { buildBackupAad, buildVaultAad } from "./aad.js";
+import { decryptAes256Gcm, encryptAes256Gcm } from "./aead.js";
+import {
+  decodeBase64Url,
+  encodeBase64Url,
+  randomBytes,
+  utf8Decode,
+  utf8Encode,
+} from "./encoding.js";
+import {
+  CryptoAuthenticationError,
+  CryptoUnsupportedVersionError,
+  CryptoValidationError,
+} from "./errors.js";
+import {
+  ARGON2ID_PRODUCTION_PROFILE,
+  deriveBackupKeyAsync,
+  deriveVaultKeysAsync,
+  validateArgon2idParams,
+} from "./kdf.js";
+import { zeroizeAll } from "./memory.js";
+import type { VaultAadContext } from "./types.js";
+
+export interface EncryptEnvelopeOptions {
+  kdfParams?: Argon2idParams;
+}
+
+export interface EncryptBackupOptions {
+  kdfParams?: Argon2idParams;
+  createdAt?: string;
+}
+
+function validateVaultPayloadInput(payload: VaultPayload): VaultPayload {
+  const parsed = vaultPayloadSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new CryptoValidationError(
+      `Invalid vault payload: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
+    );
+  }
+  return parsed.data;
+}
+
+function parseEnvelopeStrict(raw: unknown): EncryptedVaultEnvelope {
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    "version" in raw &&
+    raw.version !== CRYPTO_VERSION
+  ) {
+    throw new CryptoUnsupportedVersionError(raw.version);
+  }
+
+  const parsed = encryptedVaultEnvelopeSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new CryptoValidationError(
+      `Invalid encrypted vault envelope: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
+    );
+  }
+  return parsed.data;
+}
+
+function parseBackupStrict(raw: unknown): EncryptedBackup {
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    "version" in raw &&
+    raw.version !== CRYPTO_VERSION
+  ) {
+    throw new CryptoUnsupportedVersionError(raw.version);
+  }
+
+  const parsed = encryptedBackupSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new CryptoValidationError(
+      `Invalid encrypted backup format: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * Encrypts a validated VaultPayload into a versioned EncryptedVaultEnvelope.
+ * Uses Argon2id -> HKDF-SHA-256 (VEK) -> AES-256-GCM with fresh salt, nonce, and canonical AAD.
+ */
+export async function encryptVaultEnvelope(
+  payload: VaultPayload,
+  masterPassword: string,
+  context: VaultAadContext,
+  options: EncryptEnvelopeOptions = {},
+): Promise<EncryptedVaultEnvelope> {
+  const validPayload = validateVaultPayloadInput(payload);
+  const kdfParams = validateArgon2idParams(
+    options.kdfParams ?? ARGON2ID_PRODUCTION_PROFILE,
+  );
+  const salt = randomBytes(CRYPTO_BYTE_LENGTHS.salt);
+  const header = {
+    version: CRYPTO_VERSION,
+    kdf: "argon2id" as const,
+    kdfParams,
+    salt,
+    cipher: "aes-256-gcm" as const,
+  };
+  const aad = buildVaultAad(header, context);
+  const plaintextBytes = utf8Encode(JSON.stringify(validPayload));
+
+  let vaultEncryptionKey: Uint8Array | undefined;
+  let authKey: Uint8Array | undefined;
+  try {
+    const derived = await deriveVaultKeysAsync(masterPassword, salt, kdfParams);
+    vaultEncryptionKey = derived.vaultEncryptionKey;
+    authKey = derived.authKey;
+    // Auth key is not needed during encryption; zeroize immediately.
+    zeroizeAll(authKey);
+    authKey = undefined;
+
+    const { nonce, ciphertext, tag } = await encryptAes256Gcm(
+      vaultEncryptionKey,
+      plaintextBytes,
+      aad,
+    );
+
+    const envelope: EncryptedVaultEnvelope = {
+      version: CRYPTO_VERSION,
+      kdf: "argon2id",
+      kdfParams,
+      salt: encodeBase64Url(salt),
+      cipher: "aes-256-gcm",
+      nonce: encodeBase64Url(nonce),
+      ciphertext: encodeBase64Url(ciphertext),
+      tag: encodeBase64Url(tag),
+    };
+
+    return parseEnvelopeStrict(envelope);
+  } finally {
+    zeroizeAll(plaintextBytes, vaultEncryptionKey, authKey);
+  }
+}
+
+/**
+ * Fail-closed decryption procedure following docs/crypto-spec.md Section 7.
+ */
+export async function decryptVaultEnvelope(
+  rawEnvelope: unknown,
+  masterPassword: string,
+  context: VaultAadContext,
+): Promise<VaultPayload> {
+  // Step 1: Strictly validate schema and parameters before invoking Argon2id.
+  const envelope = parseEnvelopeStrict(rawEnvelope);
+
+  // Step 2: Strictly decode canonical unpadded base64url fields.
+  const salt = decodeBase64Url(envelope.salt);
+  const nonce = decodeBase64Url(envelope.nonce);
+  const ciphertext = decodeBase64Url(envelope.ciphertext);
+  const tag = decodeBase64Url(envelope.tag);
+
+  // Step 3: Reconstruct canonical length-prefixed AAD.
+  const aad = buildVaultAad(
+    {
+      version: envelope.version,
+      kdf: envelope.kdf,
+      kdfParams: envelope.kdfParams,
+      salt,
+      cipher: envelope.cipher,
+    },
+    context,
+  );
+
+  // Step 4-5: Derive VEK, discard AK immediately, authenticate & decrypt.
+  let vaultEncryptionKey: Uint8Array | undefined;
+  let authKey: Uint8Array | undefined;
+  let plaintextBytes: Uint8Array | undefined;
+  try {
+    const derived = await deriveVaultKeysAsync(
+      masterPassword,
+      salt,
+      envelope.kdfParams,
+    );
+    vaultEncryptionKey = derived.vaultEncryptionKey;
+    authKey = derived.authKey;
+    zeroizeAll(authKey);
+    authKey = undefined;
+
+    plaintextBytes = await decryptAes256Gcm(
+      vaultEncryptionKey,
+      ciphertext,
+      tag,
+      nonce,
+      aad,
+    );
+
+    // Step 6: Parse JSON and strictly validate payload schema before returning.
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(utf8Decode(plaintextBytes));
+    } catch {
+      throw new CryptoAuthenticationError();
+    }
+
+    const validated = vaultPayloadSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      throw new CryptoValidationError(
+        `Decrypted vault payload failed validation: ${validated.error.issues.map((i) => i.message).join("; ")}`,
+      );
+    }
+
+    return validated.data;
+  } finally {
+    zeroizeAll(vaultEncryptionKey, authKey, plaintextBytes);
+  }
+}
+
+/**
+ * Encrypts a VaultPayload into an offline EncryptedBackup using an independent
+ * salt and HKDF context ("vaultzero/v1/backup-encryption-key").
+ */
+export async function encryptBackup(
+  payload: VaultPayload,
+  backupPassphrase: string,
+  options: EncryptBackupOptions = {},
+): Promise<EncryptedBackup> {
+  const validPayload = validateVaultPayloadInput(payload);
+  const kdfParams = validateArgon2idParams(
+    options.kdfParams ?? ARGON2ID_PRODUCTION_PROFILE,
+  );
+  const createdAt = options.createdAt ?? new Date().toISOString();
+  const entryCount = validPayload.entries.length;
+  const salt = randomBytes(CRYPTO_BYTE_LENGTHS.salt);
+
+  const aad = buildBackupAad(
+    {
+      version: CRYPTO_VERSION,
+      kdf: "argon2id",
+      kdfParams,
+      salt,
+      cipher: "aes-256-gcm",
+    },
+    {
+      format: BACKUP_FORMAT,
+      version: CRYPTO_VERSION,
+      createdAt,
+      entryCount,
+    },
+  );
+
+  const plaintextBytes = utf8Encode(JSON.stringify(validPayload));
+  let backupKey: Uint8Array | undefined;
+  try {
+    backupKey = await deriveBackupKeyAsync(backupPassphrase, salt, kdfParams);
+    const { nonce, ciphertext, tag } = await encryptAes256Gcm(
+      backupKey,
+      plaintextBytes,
+      aad,
+    );
+
+    const backup: EncryptedBackup = {
+      format: BACKUP_FORMAT,
+      version: CRYPTO_VERSION,
+      createdAt,
+      entryCount,
+      envelope: {
+        version: CRYPTO_VERSION,
+        kdf: "argon2id",
+        kdfParams,
+        salt: encodeBase64Url(salt),
+        cipher: "aes-256-gcm",
+        nonce: encodeBase64Url(nonce),
+        ciphertext: encodeBase64Url(ciphertext),
+        tag: encodeBase64Url(tag),
+      },
+    };
+
+    return parseBackupStrict(backup);
+  } finally {
+    zeroizeAll(plaintextBytes, backupKey);
+  }
+}
+
+/**
+ * Decrypts and strictly verifies an offline EncryptedBackup, asserting entryCount matches.
+ */
+export async function decryptBackup(
+  rawBackup: unknown,
+  backupPassphrase: string,
+): Promise<VaultPayload> {
+  const backup = parseBackupStrict(rawBackup);
+  const { envelope } = backup;
+
+  const salt = decodeBase64Url(envelope.salt);
+  const nonce = decodeBase64Url(envelope.nonce);
+  const ciphertext = decodeBase64Url(envelope.ciphertext);
+  const tag = decodeBase64Url(envelope.tag);
+
+  const aad = buildBackupAad(
+    {
+      version: envelope.version,
+      kdf: envelope.kdf,
+      kdfParams: envelope.kdfParams,
+      salt,
+      cipher: envelope.cipher,
+    },
+    {
+      format: backup.format,
+      version: backup.version,
+      createdAt: backup.createdAt,
+      entryCount: backup.entryCount,
+    },
+  );
+
+  let backupKey: Uint8Array | undefined;
+  let plaintextBytes: Uint8Array | undefined;
+  try {
+    backupKey = await deriveBackupKeyAsync(
+      backupPassphrase,
+      salt,
+      envelope.kdfParams,
+    );
+    plaintextBytes = await decryptAes256Gcm(
+      backupKey,
+      ciphertext,
+      tag,
+      nonce,
+      aad,
+    );
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(utf8Decode(plaintextBytes));
+    } catch {
+      throw new CryptoAuthenticationError();
+    }
+
+    const validated = vaultPayloadSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      throw new CryptoValidationError(
+        `Decrypted backup payload failed validation: ${validated.error.issues.map((i) => i.message).join("; ")}`,
+      );
+    }
+
+    if (validated.data.entries.length !== backup.entryCount) {
+      throw new CryptoValidationError(
+        "Backup entryCount header does not match decrypted entry count.",
+      );
+    }
+
+    return validated.data;
+  } finally {
+    zeroizeAll(backupKey, plaintextBytes);
+  }
+}

@@ -15,10 +15,14 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint -c ../../eslint.config.mjs src vitest.config.ts",
+    "lint": "eslint -c ../../eslint.config.mjs src tests vitest.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.1",
+    "@vaultzero/shared": "0.1.0"
   },
   "devDependencies": {
     "vitest": "^5.1.2"
