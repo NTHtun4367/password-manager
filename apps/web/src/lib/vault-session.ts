@@ -3,6 +3,7 @@ import {
   CryptoAuthenticationError,
   createVaultEnvelope,
   openVaultEnvelope,
+  sealVaultEnvelopeWithKey,
   zeroize,
   type CreatedVaultResult,
   type EncryptEnvelopeOptions,
@@ -12,11 +13,18 @@ import {
 import {
   CRYPTO_VERSION,
   LOCAL_VAULT_FORMAT,
+  vaultPayloadSchema,
   type Argon2idParams,
+  type EncryptedVaultEnvelope,
   type LocalVaultRecord,
   type SystemLockReason,
+  type VaultEntry,
   type VaultPayload,
 } from "@vaultzero/shared";
+import {
+  buildLoginVaultEntry,
+  type VaultLoginEntryInput,
+} from "./vault-entries";
 import type { VaultStorageAdapter, VaultStorageMode } from "./vault-storage";
 
 export const DEFAULT_AUTO_LOCK_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
@@ -31,9 +39,12 @@ export type VaultSessionStatus =
 
 export type VaultLockReason = "manual" | "inactivity" | "pagehide" | SystemLockReason;
 
+const EMPTY_ENTRIES: ReadonlyArray<VaultEntry> = Object.freeze([]);
+
 /**
  * Safe public snapshot exposed to React via useSyncExternalStore.
- * NEVER contains the Vault Encryption Key, master password, or decrypted entries.
+ * NEVER contains the Vault Encryption Key or master password.
+ * Decrypted entries are exposed ONLY while status === "unlocked".
  */
 export interface VaultSessionSnapshot {
   status: VaultSessionStatus;
@@ -44,6 +55,7 @@ export interface VaultSessionSnapshot {
   entryCount: number;
   revision: number | null;
   autoLockTimeoutMs: number;
+  entries: ReadonlyArray<VaultEntry>;
 }
 
 export interface VaultCryptoOperations {
@@ -58,6 +70,13 @@ export interface VaultCryptoOperations {
     masterPassword: string,
     context: VaultAadContext,
   ) => Promise<VaultSessionMaterial>;
+  sealVaultEnvelopeWithKey: (
+    payload: VaultPayload,
+    vaultEncryptionKey: Uint8Array,
+    salt: Uint8Array,
+    kdfParams: Argon2idParams,
+    context: VaultAadContext,
+  ) => Promise<EncryptedVaultEnvelope>;
 }
 
 export interface VaultSessionManagerOptions {
@@ -78,6 +97,8 @@ const GENERIC_STORAGE_ERROR = "Unable to access encrypted vault storage.";
  * Security invariants:
  * - Holds ONLY the derived 256-bit Vault Encryption Key in a private class field
  *   while unlocked; never retains the master password string.
+ * - Every entry mutation re-encrypts the entire payload with a fresh 96-bit nonce
+ *   and incremented revision AAD, then persists atomically before updating state.
  * - Never reads or writes localStorage or sessionStorage.
  * - Immediately zeroizes the key buffer and clears decrypted state on manual lock,
  *   inactivity timeout, pagehide, or Electron system suspend/lock-screen events.
@@ -97,6 +118,10 @@ export class VaultSessionManager {
   #lastLockReason: VaultLockReason | null = null;
   #vaultExists = false;
   #vaultEncryptionKey: Uint8Array<ArrayBuffer> | null = null;
+  #salt: Uint8Array<ArrayBuffer> | null = null;
+  #activeKdfParams: Argon2idParams | null = null;
+  #accountId: string | null = null;
+  #vaultId: string | null = null;
   #decryptedPayload: VaultPayload | null = null;
   #revision: number | null = null;
   #snapshot: VaultSessionSnapshot;
@@ -109,6 +134,7 @@ export class VaultSessionManager {
     this.#cryptoOps = options.cryptoOps ?? {
       createVaultEnvelope,
       openVaultEnvelope,
+      sealVaultEnvelopeWithKey,
     };
 
     if (options.subscribeSystemLock) {
@@ -121,15 +147,21 @@ export class VaultSessionManager {
   }
 
   #buildSnapshot(): VaultSessionSnapshot {
+    const entries =
+      this.#status === "unlocked" && this.#decryptedPayload
+        ? Object.freeze([...this.#decryptedPayload.entries])
+        : EMPTY_ENTRIES;
+
     return Object.freeze({
       status: this.#status,
       storageMode: this.#storage.mode,
       isBusy: this.#isBusy,
       error: this.#error,
       lastLockReason: this.#lastLockReason,
-      entryCount: this.#decryptedPayload ? this.#decryptedPayload.entries.length : 0,
+      entryCount: entries.length,
       revision: this.#revision,
       autoLockTimeoutMs: this.#autoLockTimeoutMs,
+      entries,
     });
   }
 
@@ -163,6 +195,10 @@ export class VaultSessionManager {
       zeroize(this.#vaultEncryptionKey);
       this.#vaultEncryptionKey = null;
     }
+    this.#salt = null;
+    this.#activeKdfParams = null;
+    this.#accountId = null;
+    this.#vaultId = null;
     this.#decryptedPayload = null;
   }
 
@@ -257,6 +293,10 @@ export class VaultSessionManager {
       this.#wipeSecrets();
       this.#vaultEncryptionKey = createdKey;
       createdKey = null;
+      this.#salt = created.salt;
+      this.#activeKdfParams = created.kdfParams;
+      this.#accountId = accountId;
+      this.#vaultId = vaultId;
       this.#decryptedPayload = created.payload;
       this.#vaultExists = true;
       this.#revision = revision;
@@ -315,6 +355,10 @@ export class VaultSessionManager {
       this.#wipeSecrets();
       this.#vaultEncryptionKey = derivedKey;
       derivedKey = null;
+      this.#salt = opened.salt;
+      this.#activeKdfParams = opened.kdfParams;
+      this.#accountId = record.accountId;
+      this.#vaultId = record.vaultId;
       this.#decryptedPayload = opened.payload;
       this.#vaultExists = true;
       this.#revision = record.revision;
@@ -337,6 +381,133 @@ export class VaultSessionManager {
       this.#isBusy = false;
       this.#emit();
     }
+  }
+
+  async #commitEntries(
+    nextEntries: VaultEntry[],
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (
+      this.#status !== "unlocked" ||
+      !this.#vaultEncryptionKey ||
+      !this.#salt ||
+      !this.#activeKdfParams ||
+      !this.#accountId ||
+      !this.#vaultId ||
+      this.#revision === null
+    ) {
+      return { ok: false, error: "Unlock the vault before modifying entries." };
+    }
+    if (this.#isBusy) {
+      return { ok: false, error: "Another vault operation is in progress." };
+    }
+
+    const parsedPayload = vaultPayloadSchema.safeParse({
+      schemaVersion: CRYPTO_VERSION,
+      entries: nextEntries,
+    });
+    if (!parsedPayload.success) {
+      return {
+        ok: false,
+        error: "Vault entries failed validation and were not saved.",
+      };
+    }
+
+    this.#isBusy = true;
+    this.#error = null;
+    this.#emit();
+
+    const nextRevision = this.#revision + 1;
+    const context: VaultAadContext = {
+      accountId: this.#accountId,
+      vaultId: this.#vaultId,
+      revision: nextRevision,
+    };
+
+    try {
+      const envelope = await this.#cryptoOps.sealVaultEnvelopeWithKey(
+        parsedPayload.data,
+        this.#vaultEncryptionKey,
+        this.#salt,
+        this.#activeKdfParams,
+        context,
+      );
+
+      const record: LocalVaultRecord = {
+        format: LOCAL_VAULT_FORMAT,
+        version: CRYPTO_VERSION,
+        accountId: this.#accountId,
+        vaultId: this.#vaultId,
+        revision: nextRevision,
+        updatedAt: new Date().toISOString(),
+        envelope,
+      };
+
+      await this.#storage.writeEncrypted(record);
+
+      // Only commit in-memory state if the vault was not locked mid-operation.
+      if (this.#status === "unlocked" && this.#vaultEncryptionKey) {
+        this.#decryptedPayload = parsedPayload.data;
+        this.#revision = nextRevision;
+        this.#scheduleInactivityTimer();
+      }
+
+      return { ok: true };
+    } catch {
+      this.#error = "Failed to encrypt and save vault changes.";
+      return { ok: false, error: this.#error };
+    } finally {
+      this.#isBusy = false;
+      this.#emit();
+    }
+  }
+
+  async addEntry(
+    input: VaultLoginEntryInput,
+  ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+    const built = buildLoginVaultEntry(input);
+    if (!built.ok) {
+      return built;
+    }
+
+    const currentEntries = this.#decryptedPayload?.entries ?? [];
+    const committed = await this.#commitEntries([...currentEntries, built.entry]);
+    if (!committed.ok) {
+      return committed;
+    }
+    return { ok: true, id: built.entry.id };
+  }
+
+  async updateEntry(
+    id: string,
+    input: VaultLoginEntryInput,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const currentEntries = this.#decryptedPayload?.entries ?? [];
+    const existing = currentEntries.find((entry) => entry.id === id);
+    if (!existing || existing.kind !== "login") {
+      return { ok: false, error: "Entry not found." };
+    }
+
+    const built = buildLoginVaultEntry(input, existing);
+    if (!built.ok) {
+      return built;
+    }
+
+    const nextEntries = currentEntries.map((entry) =>
+      entry.id === id ? built.entry : entry,
+    );
+    return this.#commitEntries(nextEntries);
+  }
+
+  async deleteEntry(
+    id: string,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const currentEntries = this.#decryptedPayload?.entries ?? [];
+    if (!currentEntries.some((entry) => entry.id === id)) {
+      return { ok: false, error: "Entry not found." };
+    }
+
+    const nextEntries = currentEntries.filter((entry) => entry.id !== id);
+    return this.#commitEntries(nextEntries);
   }
 
   /**

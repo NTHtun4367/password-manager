@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import {
   DESKTOP_IPC_CHANNELS,
+  VAULT_LIMITS,
   desktopAppInfoSchema,
   localVaultRecordSchema,
   systemLockReasonSchema,
@@ -47,6 +48,21 @@ const desktopBridge: DesktopBridge = {
     writeEncrypted: async (record: LocalVaultRecord): Promise<void> => {
       const validated = localVaultRecordSchema.parse(record);
       await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.vaultWriteEncrypted, validated);
+    },
+  }),
+  clipboard: Object.freeze({
+    copySecret: async (text: string): Promise<void> => {
+      if (
+        typeof text !== "string" ||
+        text.length === 0 ||
+        text.length > VAULT_LIMITS.maxPasswordLength
+      ) {
+        throw new Error("Clipboard secret must be a non-empty bounded string.");
+      }
+      await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.clipboardCopySecret, text);
+    },
+    clearIfMatches: async (): Promise<void> => {
+      await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.clipboardClearIfMatches);
     },
   }),
   onSystemLock: (listener: (reason: SystemLockReason) => void): (() => void) => {

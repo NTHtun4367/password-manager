@@ -15,6 +15,7 @@ export {
   systemLockReasonSchema,
   type DesktopAppInfo,
   type DesktopBridge,
+  type DesktopClipboardBridge,
   type DesktopIpcChannel,
   type DesktopVaultStorageBridge,
   type LocalVaultRecord,

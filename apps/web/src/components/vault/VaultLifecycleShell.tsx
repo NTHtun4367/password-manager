@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, KeyRound, Lock, ShieldCheck, Unlock } from "lucide-react";
+import { AlertTriangle, KeyRound, Lock, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -13,6 +13,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
+  SecretClipboardController,
+  type ClipboardStatus,
+} from "@/lib/clipboard";
+import {
   DEFAULT_AUTO_LOCK_TIMEOUT_MS,
   MIN_MASTER_PASSWORD_LENGTH,
   VaultSessionManager,
@@ -23,6 +27,7 @@ import {
   createDesktopVaultStorage,
   createMemoryVaultStorage,
 } from "@/lib/vault-storage";
+import { VaultWorkspace } from "./VaultWorkspace";
 
 const INITIAL_SNAPSHOT: VaultSessionSnapshot = Object.freeze({
   status: "initializing",
@@ -33,6 +38,7 @@ const INITIAL_SNAPSHOT: VaultSessionSnapshot = Object.freeze({
   entryCount: 0,
   revision: null,
   autoLockTimeoutMs: DEFAULT_AUTO_LOCK_TIMEOUT_MS,
+  entries: Object.freeze([]),
 });
 
 const LOCK_REASON_LABELS: Record<VaultLockReason, string> = {
@@ -43,17 +49,16 @@ const LOCK_REASON_LABELS: Record<VaultLockReason, string> = {
   pagehide: "Vault auto-locked when the page was hidden.",
 };
 
-function formatTimeoutMinutes(ms: number): string {
-  const minutes = Math.max(1, Math.round(ms / 60_000));
-  return `${minutes} min`;
-}
-
 export function VaultLifecycleShell() {
   const managerRef = useRef<VaultSessionManager | null>(null);
+  const clipboardRef = useRef<SecretClipboardController | null>(null);
   const storeListenersRef = useRef(new Set<() => void>());
   const [masterPassword, setMasterPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
+  const [clipboardStatus, setClipboardStatus] = useState<ClipboardStatus | null>(
+    null,
+  );
   const lastActivityAtRef = useRef(0);
 
   const subscribe = useCallback((listener: () => void) => {
@@ -81,6 +86,12 @@ export function VaultLifecycleShell() {
       ? createDesktopVaultStorage(desktopBridge)
       : createMemoryVaultStorage();
 
+    const clipboardController = new SecretClipboardController({
+      desktopClipboard: desktopBridge?.clipboard,
+      onStatusChange: (status) => setClipboardStatus(status),
+    });
+    clipboardRef.current = clipboardController;
+
     const sessionManager = new VaultSessionManager({
       storage,
       ...(desktopBridge
@@ -107,6 +118,7 @@ export function VaultLifecycleShell() {
 
     const handlePageHide = () => {
       sessionManager.lock("pagehide");
+      void clipboardController.clearNow();
     };
 
     window.addEventListener("pointerdown", handleActivity, { passive: true });
@@ -120,6 +132,8 @@ export function VaultLifecycleShell() {
       window.removeEventListener("focus", handleActivity);
       window.removeEventListener("pagehide", handlePageHide);
       unsubscribeSession();
+      clipboardController.dispose();
+      clipboardRef.current = null;
       sessionManager.dispose();
       managerRef.current = null;
     };
@@ -135,7 +149,6 @@ export function VaultLifecycleShell() {
     }
     const candidatePassword = masterPassword;
     const candidateConfirm = confirmPassword;
-    // Clear password fields from React state immediately before async derivation.
     setMasterPassword("");
     setConfirmPassword("");
     await manager.createVault(candidatePassword, candidateConfirm, acknowledged);
@@ -160,8 +173,8 @@ export function VaultLifecycleShell() {
 
   const storageLabel =
     snapshot.storageMode === "electron-userdata"
-      ? "Electron encrypted userData file (atomic write)"
-      : "In-memory session only (browser preview — not persisted)";
+      ? "Electron encrypted userData file"
+      : "In-memory preview (not persisted)";
 
   if (snapshot.status === "initializing") {
     return (
@@ -332,32 +345,42 @@ export function VaultLifecycleShell() {
 
   if (snapshot.status === "unlocked") {
     return (
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-col gap-1">
-              <CardTitle className="flex items-center gap-2">
-                <Unlock className="size-4 text-muted-foreground" aria-hidden="true" />
-                Vault Unlocked (In-Memory Session)
-              </CardTitle>
-              <CardDescription>
-                Encryption key lives strictly in volatile memory and is zeroized on
-                lock, inactivity ({formatTimeoutMinutes(snapshot.autoLockTimeoutMs)}),
-                or OS suspend/screen lock.
-              </CardDescription>
-            </div>
-            <Button variant="outline" size="sm" onClick={handleLock}>
-              <Lock className="size-4" aria-hidden="true" />
-              Lock Vault
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-wrap gap-6 font-mono text-xs text-muted-foreground">
-          <span>Entries: {snapshot.entryCount}</span>
-          <span>Revision: {snapshot.revision ?? "-"}</span>
-          <span>Storage: {storageLabel}</span>
-        </CardContent>
-      </Card>
+      <VaultWorkspace
+        entries={snapshot.entries}
+        revision={snapshot.revision}
+        autoLockTimeoutMs={snapshot.autoLockTimeoutMs}
+        storageLabel={storageLabel}
+        isBusy={snapshot.isBusy}
+        clipboardStatus={clipboardStatus}
+        onAddEntry={async (input) => {
+          const manager = managerRef.current;
+          if (!manager) {
+            return { ok: false, error: "Vault session is unavailable." };
+          }
+          return manager.addEntry(input);
+        }}
+        onUpdateEntry={async (id, input) => {
+          const manager = managerRef.current;
+          if (!manager) {
+            return { ok: false, error: "Vault session is unavailable." };
+          }
+          return manager.updateEntry(id, input);
+        }}
+        onDeleteEntry={async (id) => {
+          const manager = managerRef.current;
+          if (!manager) {
+            return { ok: false, error: "Vault session is unavailable." };
+          }
+          return manager.deleteEntry(id);
+        }}
+        onCopySecret={(value, label) => {
+          void clipboardRef.current?.copySecret(value, label);
+        }}
+        onClearClipboard={() => {
+          void clipboardRef.current?.clearNow();
+        }}
+        onLock={handleLock}
+      />
     );
   }
 

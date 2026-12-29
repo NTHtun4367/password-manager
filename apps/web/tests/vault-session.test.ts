@@ -3,6 +3,7 @@ import {
   ARGON2ID_FAST_TEST_PROFILE,
   createVaultEnvelope,
   openVaultEnvelope,
+  sealVaultEnvelopeWithKey,
   type CreatedVaultResult,
   type VaultSessionMaterial,
 } from "@vaultzero/crypto";
@@ -32,6 +33,7 @@ function createSpyCryptoOps() {
       capturedKeys.push(result.vaultEncryptionKey);
       return result;
     },
+    sealVaultEnvelopeWithKey,
   };
 
   return { cryptoOps, capturedKeys };

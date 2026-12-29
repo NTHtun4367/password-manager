@@ -1,6 +1,8 @@
-import { app, ipcMain, type IpcMainInvokeEvent } from "electron";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { app, clipboard, ipcMain, type IpcMainInvokeEvent } from "electron";
 import {
   DESKTOP_IPC_CHANNELS,
+  VAULT_LIMITS,
   desktopAppInfoSchema,
   localVaultRecordSchema,
   type DesktopAppInfo,
@@ -23,10 +25,18 @@ function getValidatedPlatform(): DesktopAppInfo["platform"] {
   throw new Error(`Unsupported desktop platform: ${process.platform}`);
 }
 
+function hashSecretForComparison(text: string): Buffer {
+  return createHash("sha256").update(text, "utf8").digest();
+}
+
 export function registerIpcHandlers(
   allowedOrigin: string,
   vaultStorage: LocalVaultStorage,
 ): void {
+  // Store only a SHA-256 digest of the last secret copied via IPC so the main
+  // process never retains plaintext secrets and never wipes unrelated clipboard data.
+  let lastCopiedDigest: Buffer | null = null;
+
   ipcMain.removeHandler(DESKTOP_IPC_CHANNELS.getAppInfo);
   ipcMain.handle(DESKTOP_IPC_CHANNELS.getAppInfo, (event) => {
     assertTrustedIpcSender(event, allowedOrigin);
@@ -73,4 +83,39 @@ export function registerIpcHandlers(
       await vaultStorage.writeEncrypted(parsed.data);
     },
   );
+
+  ipcMain.removeHandler(DESKTOP_IPC_CHANNELS.clipboardCopySecret);
+  ipcMain.handle(
+    DESKTOP_IPC_CHANNELS.clipboardCopySecret,
+    (event, rawText: unknown): void => {
+      assertTrustedIpcSender(event, allowedOrigin);
+      if (
+        typeof rawText !== "string" ||
+        rawText.length === 0 ||
+        rawText.length > VAULT_LIMITS.maxPasswordLength
+      ) {
+        throw new Error("Invalid clipboard secret payload.");
+      }
+      clipboard.writeText(rawText);
+      lastCopiedDigest = hashSecretForComparison(rawText);
+    },
+  );
+
+  ipcMain.removeHandler(DESKTOP_IPC_CHANNELS.clipboardClearIfMatches);
+  ipcMain.handle(DESKTOP_IPC_CHANNELS.clipboardClearIfMatches, async (event): Promise<void> => {
+    assertTrustedIpcSender(event, allowedOrigin);
+    if (!lastCopiedDigest) {
+      return;
+    }
+    const currentText = await clipboard.readText();
+    const currentDigest = hashSecretForComparison(currentText);
+    if (
+      currentDigest.byteLength === lastCopiedDigest.byteLength &&
+      timingSafeEqual(currentDigest, lastCopiedDigest)
+    ) {
+      await clipboard.clear();
+    }
+    lastCopiedDigest.fill(0);
+    lastCopiedDigest = null;
+  });
 }

@@ -12,6 +12,8 @@ export const DESKTOP_IPC_CHANNELS = {
   vaultExists: "vault:exists",
   vaultReadEncrypted: "vault:readEncrypted",
   vaultWriteEncrypted: "vault:writeEncrypted",
+  clipboardCopySecret: "vault:clipboardCopySecret",
+  clipboardClearIfMatches: "vault:clipboardClearIfMatches",
   systemLock: "vault:systemLock",
 } as const;
 
@@ -56,9 +58,15 @@ export interface DesktopVaultStorageBridge {
   writeEncrypted: (record: LocalVaultRecord) => Promise<void>;
 }
 
+export interface DesktopClipboardBridge {
+  copySecret: (text: string) => Promise<void>;
+  clearIfMatches: () => Promise<void>;
+}
+
 export interface DesktopBridge {
   getAppInfo: () => Promise<DesktopAppInfo>;
   ping: () => Promise<"pong">;
   vault: DesktopVaultStorageBridge;
+  clipboard: DesktopClipboardBridge;
   onSystemLock: (listener: (reason: SystemLockReason) => void) => () => void;
 }
