@@ -1,0 +1,51 @@
+import type { ErrorRequestHandler, RequestHandler } from "express";
+import type { ApiErrorResponse } from "@vaultzero/shared";
+
+function getRequestId(locals: Record<string, unknown>): string | undefined {
+  const value = locals["requestId"];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+export const notFoundHandler: RequestHandler = (_req, res) => {
+  const requestId = getRequestId(res.locals);
+  const body: ApiErrorResponse = {
+    error: {
+      code: "NOT_FOUND",
+      message: "The requested resource was not found.",
+      ...(requestId ? { requestId } : {}),
+    },
+  };
+  res.status(404).json(body);
+};
+
+export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next) => {
+  const requestId = getRequestId(res.locals);
+
+  // Never leak stack traces, SQL errors, or sensitive request details to clients.
+  const isMalformedJson =
+    typeof err === "object" &&
+    err !== null &&
+    "type" in err &&
+    err.type === "entity.parse.failed";
+
+  if (isMalformedJson) {
+    const body: ApiErrorResponse = {
+      error: {
+        code: "BAD_REQUEST",
+        message: "Malformed JSON request payload.",
+        ...(requestId ? { requestId } : {}),
+      },
+    };
+    res.status(400).json(body);
+    return;
+  }
+
+  const body: ApiErrorResponse = {
+    error: {
+      code: "INTERNAL_ERROR",
+      message: "An unexpected internal error occurred.",
+      ...(requestId ? { requestId } : {}),
+    },
+  };
+  res.status(500).json(body);
+};

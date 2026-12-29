@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build & generated artifacts
+dist/
+build/
+out/
+.next/
+coverage/
+*.tsbuildinfo
+apps/web/next-env.d.ts
+
+# Environment files & secrets (never commit real secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+!.vscode/extensions.json
+.idea/

@@ -1,0 +1,39 @@
+services:
+  mongodb:
+    image: mongo:8.0
+    container_name: vaultzero-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-vaultzero}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-change_me_local_dev_only}
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-vaultzero}
+    ports:
+      # Bound strictly to loopback so the local database is never exposed to the LAN.
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+    volumes:
+      - vaultzero_mongodb_data:/data/db
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "--username",
+          "${MONGO_INITDB_ROOT_USERNAME:-vaultzero}",
+          "--password",
+          "${MONGO_INITDB_ROOT_PASSWORD:-change_me_local_dev_only}",
+          "--authenticationDatabase",
+          "admin",
+          "--eval",
+          "db.adminCommand('ping').ok",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  vaultzero_mongodb_data:
+    name: vaultzero_mongodb_data

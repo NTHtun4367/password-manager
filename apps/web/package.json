@@ -1,0 +1,36 @@
+{
+  "name": "@vaultzero/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3000",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3000",
+    "typecheck": "next typegen && tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "node -e \"console.log('@vaultzero/web: no tests configured yet')\"",
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('.next', { recursive: true, force: true }))\""
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "^1.5.6",
+    "@vaultzero/crypto": "0.1.0",
+    "@vaultzero/shared": "0.1.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.96.0",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "^16.5.3",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.5.0"
+  }
+}

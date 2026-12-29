@@ -1,0 +1,35 @@
+{
+  "name": "vaultzero",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Privacy-first zero-knowledge password manager monorepo (Step 0 foundation)",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "build:packages": "npm run build -w @vaultzero/shared && npm run build -w @vaultzero/crypto",
+    "dev": "npm run build:packages && concurrently --names api,web \"npm run dev -w @vaultzero/api\" \"npm run dev -w @vaultzero/web\"",
+    "dev:api": "npm run build -w @vaultzero/shared && npm run dev -w @vaultzero/api",
+    "dev:web": "npm run build:packages && npm run dev -w @vaultzero/web",
+    "dev:desktop": "npm run build -w @vaultzero/shared && npm run dev -w @vaultzero/desktop",
+    "build": "npm run build:packages && npm run build -w @vaultzero/api && npm run build -w @vaultzero/desktop && npm run build -w @vaultzero/web",
+    "lint": "npm run lint --workspaces",
+    "typecheck": "npm run build:packages && npm run typecheck --workspaces",
+    "test": "npm run test --workspaces",
+    "clean": "npm run clean --workspaces",
+    "db:up": "docker compose up -d mongodb",
+    "db:down": "docker compose down"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "concurrently": "^10.1.0",
+    "eslint": "^9.0.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.79.0"
+  }
+}
