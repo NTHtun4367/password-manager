@@ -10,8 +10,8 @@
     "dev": "npm run build && electron .",
     "start": "electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint -c ../../eslint.config.mjs src",
-    "test": "node -e \"console.log('@vaultzero/desktop: no tests configured yet')\"",
+    "lint": "eslint -c ../../eslint.config.mjs src tests vitest.config.ts",
+    "test": "vitest run",
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\""
   },
   "dependencies": {
@@ -20,6 +20,7 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "electron": "^45.8.2",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "vitest": "^5.1.2"
   }
 }

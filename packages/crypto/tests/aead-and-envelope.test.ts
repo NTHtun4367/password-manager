@@ -6,6 +6,7 @@ import {
   CryptoUnsupportedVersionError,
   CryptoValidationError,
   buildVaultAad,
+  createVaultEnvelope,
   decodeBase64Url,
   decryptAes256Gcm,
   decryptBackup,
@@ -14,7 +15,9 @@ import {
   encryptAes256Gcm,
   encryptBackup,
   encryptVaultEnvelope,
+  openVaultEnvelope,
   randomBytes,
+  sealVaultEnvelopeWithKey,
   utf8Encode,
   zeroize,
   type VaultAadContext,
@@ -267,6 +270,59 @@ describe("AES-256-GCM test vectors, roundtrips, tampering, and nonce uniqueness"
       expect(seen.size).toBe(iterations);
     } finally {
       zeroize(key);
+    }
+  });
+
+  it("supports create/open/re-seal session helpers without retaining master password", async () => {
+    const masterPassword = "session-helper-master-password";
+    const created = await createVaultEnvelope(
+      samplePayload,
+      masterPassword,
+      sampleContext,
+      { kdfParams: ARGON2ID_FAST_TEST_PROFILE },
+    );
+
+    try {
+      expect(created.vaultEncryptionKey.byteLength).toBe(32);
+
+      const opened = await openVaultEnvelope(
+        created.envelope,
+        masterPassword,
+        sampleContext,
+      );
+      try {
+        expect(opened.payload).toEqual(samplePayload);
+        expect(opened.vaultEncryptionKey).toEqual(created.vaultEncryptionKey);
+
+        const nextContext: VaultAadContext = {
+          ...sampleContext,
+          revision: sampleContext.revision + 1,
+        };
+        const resealed = await sealVaultEnvelopeWithKey(
+          { schemaVersion: 1, entries: [] },
+          opened.vaultEncryptionKey,
+          opened.salt,
+          opened.kdfParams,
+          nextContext,
+        );
+        expect(resealed.nonce).not.toBe(created.envelope.nonce);
+
+        const reopened = await decryptVaultEnvelope(
+          resealed,
+          masterPassword,
+          nextContext,
+        );
+        expect(reopened.entries).toEqual([]);
+      } finally {
+        zeroize(opened.vaultEncryptionKey);
+      }
+
+      // Wrong password must fail closed.
+      await expect(
+        openVaultEnvelope(created.envelope, "wrong-password", sampleContext),
+      ).rejects.toThrow(CryptoAuthenticationError);
+    } finally {
+      zeroize(created.vaultEncryptionKey);
     }
   });
 });

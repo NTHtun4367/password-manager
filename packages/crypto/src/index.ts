@@ -20,12 +20,17 @@ export {
   utf8Encode,
 } from "./encoding.js";
 export {
+  createVaultEnvelope,
   decryptBackup,
   decryptVaultEnvelope,
   encryptBackup,
   encryptVaultEnvelope,
+  openVaultEnvelope,
+  sealVaultEnvelopeWithKey,
+  type CreatedVaultResult,
   type EncryptBackupOptions,
   type EncryptEnvelopeOptions,
+  type VaultSessionMaterial,
 } from "./envelope.js";
 export {
   CryptoAuthenticationError,

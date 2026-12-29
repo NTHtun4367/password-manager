@@ -9,10 +9,16 @@ export {
 
 export {
   DESKTOP_IPC_CHANNELS,
+  LOCAL_VAULT_FORMAT,
   desktopAppInfoSchema,
+  localVaultRecordSchema,
+  systemLockReasonSchema,
   type DesktopAppInfo,
   type DesktopBridge,
   type DesktopIpcChannel,
+  type DesktopVaultStorageBridge,
+  type LocalVaultRecord,
+  type SystemLockReason,
 } from "./desktop.js";
 
 export {

@@ -42,6 +42,18 @@ export interface EncryptBackupOptions {
   createdAt?: string;
 }
 
+export interface VaultSessionMaterial {
+  payload: VaultPayload;
+  /** Client-only 256-bit key held strictly in memory; caller MUST zeroize on lock. */
+  vaultEncryptionKey: Uint8Array<ArrayBuffer>;
+  salt: Uint8Array<ArrayBuffer>;
+  kdfParams: Argon2idParams;
+}
+
+export interface CreatedVaultResult extends VaultSessionMaterial {
+  envelope: EncryptedVaultEnvelope;
+}
+
 function validateVaultPayloadInput(payload: VaultPayload): VaultPayload {
   const parsed = vaultPayloadSchema.safeParse(payload);
   if (!parsed.success) {
@@ -218,6 +230,204 @@ export async function decryptVaultEnvelope(
     return validated.data;
   } finally {
     zeroizeAll(vaultEncryptionKey, authKey, plaintextBytes);
+  }
+}
+
+/**
+ * Creates a new encrypted vault envelope and returns the derived Vault Encryption Key
+ * for an in-memory session (zeroizing the Auth Key immediately and never retaining
+ * the master password). Caller MUST zeroize vaultEncryptionKey on lock.
+ */
+export async function createVaultEnvelope(
+  payload: VaultPayload,
+  masterPassword: string,
+  context: VaultAadContext,
+  options: EncryptEnvelopeOptions = {},
+): Promise<CreatedVaultResult> {
+  const validPayload = validateVaultPayloadInput(payload);
+  const kdfParams = validateArgon2idParams(
+    options.kdfParams ?? ARGON2ID_PRODUCTION_PROFILE,
+  );
+  const salt = randomBytes(CRYPTO_BYTE_LENGTHS.salt);
+  const aad = buildVaultAad(
+    {
+      version: CRYPTO_VERSION,
+      kdf: "argon2id",
+      kdfParams,
+      salt,
+      cipher: "aes-256-gcm",
+    },
+    context,
+  );
+  const plaintextBytes = utf8Encode(JSON.stringify(validPayload));
+
+  let vaultEncryptionKey: Uint8Array<ArrayBuffer> | undefined;
+  let authKey: Uint8Array | undefined;
+  try {
+    const derived = await deriveVaultKeysAsync(masterPassword, salt, kdfParams);
+    vaultEncryptionKey = derived.vaultEncryptionKey;
+    authKey = derived.authKey;
+    zeroizeAll(authKey);
+    authKey = undefined;
+
+    const { nonce, ciphertext, tag } = await encryptAes256Gcm(
+      vaultEncryptionKey,
+      plaintextBytes,
+      aad,
+    );
+
+    const envelope = parseEnvelopeStrict({
+      version: CRYPTO_VERSION,
+      kdf: "argon2id",
+      kdfParams,
+      salt: encodeBase64Url(salt),
+      cipher: "aes-256-gcm",
+      nonce: encodeBase64Url(nonce),
+      ciphertext: encodeBase64Url(ciphertext),
+      tag: encodeBase64Url(tag),
+    });
+
+    return {
+      envelope,
+      payload: validPayload,
+      vaultEncryptionKey,
+      salt,
+      kdfParams,
+    };
+  } catch (error) {
+    zeroizeAll(vaultEncryptionKey);
+    throw error;
+  } finally {
+    zeroizeAll(plaintextBytes, authKey);
+  }
+}
+
+/**
+ * Opens an encrypted vault envelope and returns both the validated payload and
+ * the derived Vault Encryption Key for in-memory session use.
+ * Zeroizes the Auth Key immediately and wipes vaultEncryptionKey on any failure.
+ * Caller MUST zeroize vaultEncryptionKey on lock.
+ */
+export async function openVaultEnvelope(
+  rawEnvelope: unknown,
+  masterPassword: string,
+  context: VaultAadContext,
+): Promise<VaultSessionMaterial> {
+  const envelope = parseEnvelopeStrict(rawEnvelope);
+  const salt = decodeBase64Url(envelope.salt);
+  const nonce = decodeBase64Url(envelope.nonce);
+  const ciphertext = decodeBase64Url(envelope.ciphertext);
+  const tag = decodeBase64Url(envelope.tag);
+
+  const aad = buildVaultAad(
+    {
+      version: envelope.version,
+      kdf: envelope.kdf,
+      kdfParams: envelope.kdfParams,
+      salt,
+      cipher: envelope.cipher,
+    },
+    context,
+  );
+
+  let vaultEncryptionKey: Uint8Array<ArrayBuffer> | undefined;
+  let authKey: Uint8Array | undefined;
+  let plaintextBytes: Uint8Array | undefined;
+  try {
+    const derived = await deriveVaultKeysAsync(
+      masterPassword,
+      salt,
+      envelope.kdfParams,
+    );
+    vaultEncryptionKey = derived.vaultEncryptionKey;
+    authKey = derived.authKey;
+    zeroizeAll(authKey);
+    authKey = undefined;
+
+    plaintextBytes = await decryptAes256Gcm(
+      vaultEncryptionKey,
+      ciphertext,
+      tag,
+      nonce,
+      aad,
+    );
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(utf8Decode(plaintextBytes));
+    } catch {
+      throw new CryptoAuthenticationError();
+    }
+
+    const validated = vaultPayloadSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      throw new CryptoValidationError(
+        `Decrypted vault payload failed validation: ${validated.error.issues.map((i) => i.message).join("; ")}`,
+      );
+    }
+
+    return {
+      payload: validated.data,
+      vaultEncryptionKey,
+      salt,
+      kdfParams: envelope.kdfParams,
+    };
+  } catch (error) {
+    zeroizeAll(vaultEncryptionKey);
+    throw error;
+  } finally {
+    zeroizeAll(authKey, plaintextBytes);
+  }
+}
+
+/**
+ * Re-encrypts a validated VaultPayload using an already-derived in-memory
+ * Vault Encryption Key and a fresh 96-bit CSPRNG nonce.
+ */
+export async function sealVaultEnvelopeWithKey(
+  payload: VaultPayload,
+  vaultEncryptionKey: Uint8Array,
+  salt: Uint8Array,
+  kdfParams: Argon2idParams,
+  context: VaultAadContext,
+): Promise<EncryptedVaultEnvelope> {
+  const validPayload = validateVaultPayloadInput(payload);
+  const validParams = validateArgon2idParams(kdfParams);
+  if (salt.byteLength !== CRYPTO_BYTE_LENGTHS.salt) {
+    throw new CryptoValidationError(
+      `Salt must be exactly ${CRYPTO_BYTE_LENGTHS.salt} bytes.`,
+    );
+  }
+  const aad = buildVaultAad(
+    {
+      version: CRYPTO_VERSION,
+      kdf: "argon2id",
+      kdfParams: validParams,
+      salt,
+      cipher: "aes-256-gcm",
+    },
+    context,
+  );
+  const plaintextBytes = utf8Encode(JSON.stringify(validPayload));
+
+  try {
+    const { nonce, ciphertext, tag } = await encryptAes256Gcm(
+      vaultEncryptionKey,
+      plaintextBytes,
+      aad,
+    );
+    return parseEnvelopeStrict({
+      version: CRYPTO_VERSION,
+      kdf: "argon2id",
+      kdfParams: validParams,
+      salt: encodeBase64Url(salt),
+      cipher: "aes-256-gcm",
+      nonce: encodeBase64Url(nonce),
+      ciphertext: encodeBase64Url(ciphertext),
+      tag: encodeBase64Url(tag),
+    });
+  } finally {
+    zeroizeAll(plaintextBytes);
   }
 }
 

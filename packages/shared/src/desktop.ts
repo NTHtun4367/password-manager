@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { encryptedVaultEnvelopeSchema } from "./schemas/vault.js";
 
 /**
  * Explicit allowlist of IPC channels exposed between Electron main and preload.
@@ -8,6 +9,10 @@ import { z } from "zod";
 export const DESKTOP_IPC_CHANNELS = {
   getAppInfo: "vaultzero:get-app-info",
   ping: "vaultzero:ping",
+  vaultExists: "vault:exists",
+  vaultReadEncrypted: "vault:readEncrypted",
+  vaultWriteEncrypted: "vault:writeEncrypted",
+  systemLock: "vault:systemLock",
 } as const;
 
 export type DesktopIpcChannel =
@@ -23,7 +28,37 @@ export const desktopAppInfoSchema = z.strictObject({
 
 export type DesktopAppInfo = z.infer<typeof desktopAppInfoSchema>;
 
+export const LOCAL_VAULT_FORMAT = "vaultzero-local-vault" as const;
+
+export const systemLockReasonSchema = z.enum(["suspend", "lock-screen"]);
+export type SystemLockReason = z.infer<typeof systemLockReasonSchema>;
+
+/**
+ * Strictly validated container persisted locally in Electron app.getPath("userData").
+ * Contains ONLY the encrypted envelope and non-secret AAD context metadata.
+ * Plaintext vault contents and master passwords must NEVER be stored here.
+ */
+export const localVaultRecordSchema = z.strictObject({
+  format: z.literal(LOCAL_VAULT_FORMAT),
+  version: z.literal(1),
+  accountId: z.string().min(1).max(128),
+  vaultId: z.string().min(1).max(128),
+  revision: z.number().int().min(1).max(0xffff_ffff),
+  updatedAt: z.iso.datetime({ offset: false }),
+  envelope: encryptedVaultEnvelopeSchema,
+});
+
+export type LocalVaultRecord = z.infer<typeof localVaultRecordSchema>;
+
+export interface DesktopVaultStorageBridge {
+  exists: () => Promise<boolean>;
+  readEncrypted: () => Promise<LocalVaultRecord | null>;
+  writeEncrypted: (record: LocalVaultRecord) => Promise<void>;
+}
+
 export interface DesktopBridge {
   getAppInfo: () => Promise<DesktopAppInfo>;
   ping: () => Promise<"pong">;
+  vault: DesktopVaultStorageBridge;
+  onSystemLock: (listener: (reason: SystemLockReason) => void) => () => void;
 }

@@ -1,20 +1,66 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import {
   DESKTOP_IPC_CHANNELS,
+  desktopAppInfoSchema,
+  localVaultRecordSchema,
+  systemLockReasonSchema,
   type DesktopAppInfo,
   type DesktopBridge,
+  type LocalVaultRecord,
+  type SystemLockReason,
 } from "@vaultzero/shared";
 
 /**
  * Sandboxed preload bridge.
- * Only minimal, explicitly allowlisted RPC methods are exposed on window.vaultDesktop.
- * Never expose raw ipcRenderer, Node APIs, or arbitrary channel invocation.
+ * Only minimal, explicitly allowlisted and Zod-validated RPC methods are exposed
+ * on window.vaultDesktop. Never expose raw ipcRenderer, Node APIs, or IpcRendererEvent.
  */
 const desktopBridge: DesktopBridge = {
-  getAppInfo: (): Promise<DesktopAppInfo> =>
-    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.getAppInfo) as Promise<DesktopAppInfo>,
-  ping: (): Promise<"pong"> =>
-    ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.ping) as Promise<"pong">,
+  getAppInfo: async (): Promise<DesktopAppInfo> => {
+    const result: unknown = await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.getAppInfo);
+    return desktopAppInfoSchema.parse(result);
+  },
+  ping: async (): Promise<"pong"> => {
+    const result: unknown = await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.ping);
+    if (result !== "pong") {
+      throw new Error("Unexpected ping response from desktop main process.");
+    }
+    return "pong";
+  },
+  vault: Object.freeze({
+    exists: async (): Promise<boolean> => {
+      const result: unknown = await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.vaultExists);
+      if (typeof result !== "boolean") {
+        throw new Error("Invalid vault:exists response.");
+      }
+      return result;
+    },
+    readEncrypted: async (): Promise<LocalVaultRecord | null> => {
+      const result: unknown = await ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.vaultReadEncrypted,
+      );
+      if (result === null) {
+        return null;
+      }
+      return localVaultRecordSchema.parse(result);
+    },
+    writeEncrypted: async (record: LocalVaultRecord): Promise<void> => {
+      const validated = localVaultRecordSchema.parse(record);
+      await ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.vaultWriteEncrypted, validated);
+    },
+  }),
+  onSystemLock: (listener: (reason: SystemLockReason) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, rawReason: unknown) => {
+      const parsed = systemLockReasonSchema.safeParse(rawReason);
+      if (parsed.success) {
+        listener(parsed.data);
+      }
+    };
+    ipcRenderer.on(DESKTOP_IPC_CHANNELS.systemLock, handler);
+    return () => {
+      ipcRenderer.removeListener(DESKTOP_IPC_CHANNELS.systemLock, handler);
+    };
+  },
 };
 
 contextBridge.exposeInMainWorld("vaultDesktop", Object.freeze(desktopBridge));
