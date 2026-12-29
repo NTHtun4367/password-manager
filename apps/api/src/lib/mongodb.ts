@@ -17,7 +17,7 @@ export async function connectMongoDb(): Promise<boolean> {
     return false;
   }
 
-  if (mongoose.connection.readyState === 1) {
+  if (mongoose.connection.readyState === mongoose.ConnectionStates.connected) {
     return true;
   }
 
@@ -33,12 +33,15 @@ export async function connectMongoDb(): Promise<boolean> {
       });
   }
 
-  await connectPromise;
-  return mongoose.connection.readyState === 1;
+  const client = await connectPromise;
+  return client.connection.readyState === mongoose.ConnectionStates.connected;
 }
 
 export async function checkDatabaseHealth(): Promise<boolean> {
-  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+  if (
+    mongoose.connection.readyState !== mongoose.ConnectionStates.connected ||
+    !mongoose.connection.db
+  ) {
     return false;
   }
 
@@ -51,7 +54,7 @@ export async function checkDatabaseHealth(): Promise<boolean> {
 }
 
 export async function disconnectMongoDb(): Promise<void> {
-  if (mongoose.connection.readyState === 0) {
+  if (mongoose.connection.readyState === mongoose.ConnectionStates.disconnected) {
     return;
   }
 
