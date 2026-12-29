@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import {
+  Cloud,
   Copy,
   Download,
   ExternalLink,
@@ -16,7 +17,12 @@ import {
   Unlock,
   Upload,
 } from "lucide-react";
-import type { EncryptedBackup, VaultEntry } from "@vaultzero/shared";
+import type {
+  EncryptedBackup,
+  EncryptedVaultEnvelope,
+  LocalVaultRecord,
+  VaultEntry,
+} from "@vaultzero/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +46,7 @@ import {
 } from "@/lib/vault-entries";
 import { ExportBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
 import { EntryFormDialog } from "./EntryFormDialog";
+import { SyncDialog } from "./SyncPanel";
 
 export interface VaultWorkspaceProps {
   entries: ReadonlyArray<VaultEntry>;
@@ -67,6 +74,17 @@ export interface VaultWorkspaceProps {
     backupPassphrase: string,
     mode: RestoreBackupMode,
   ) => Promise<{ ok: true; restoredCount: number } | { ok: false; error: string }>;
+  onGetLocalRecord?: () => Promise<LocalVaultRecord | null>;
+  onApplyRemoteVault?: (
+    remote: {
+      accountId: string;
+      vaultId: string;
+      revision: number;
+      updatedAt: string;
+      envelope: EncryptedVaultEnvelope;
+    },
+    masterPassword: string,
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onCopySecret: (value: string, label: string) => void;
   onClearClipboard: () => void;
   onLock: () => void;
@@ -106,6 +124,8 @@ export function VaultWorkspace({
   onDeleteEntry,
   onExportBackup,
   onRestoreBackup,
+  onGetLocalRecord,
+  onApplyRemoteVault,
   onCopySecret,
   onClearClipboard,
   onLock,
@@ -115,7 +135,7 @@ export function VaultWorkspace({
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [revealedEntryId, setRevealedEntryId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [backupDialog, setBackupDialog] = useState<"closed" | "export" | "restore">(
+  const [backupDialog, setBackupDialog] = useState<"closed" | "export" | "restore" | "sync">(
     "closed",
   );
   const [dialogState, setDialogState] = useState<
@@ -193,6 +213,17 @@ export function VaultWorkspace({
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {onGetLocalRecord && onApplyRemoteVault ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setBackupDialog("sync")}
+                  disabled={isBusy}
+                >
+                  <Cloud className="size-4" aria-hidden="true" />
+                  Sync
+                </Button>
+              ) : null}
               <Button
                 variant="ghost"
                 size="sm"
@@ -609,6 +640,12 @@ export function VaultWorkspace({
           isBusy={isBusy}
           isVaultUnlocked
           onRestore={onRestoreBackup}
+          onClose={() => setBackupDialog("closed")}
+        />
+      ) : backupDialog === "sync" && onGetLocalRecord && onApplyRemoteVault ? (
+        <SyncDialog
+          onGetLocalRecord={onGetLocalRecord}
+          onApplyRemoteVault={onApplyRemoteVault}
           onClose={() => setBackupDialog("closed")}
         />
       ) : null}

@@ -1,11 +1,16 @@
 import cors from "cors";
 import express, { type Express } from "express";
+import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import { API_PREFIX } from "@vaultzero/shared";
 import type { AppEnv } from "./config/env.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
+import { rejectUnsafeMongoKeys } from "./middleware/nosql-sanitize.js";
 import { requestIdMiddleware } from "./middleware/request-id.js";
+import { createAuthRouter } from "./routes/auth.js";
 import { healthRouter } from "./routes/health.js";
+import { createSessionsRouter } from "./routes/sessions.js";
+import { createVaultRouter } from "./routes/vault.js";
 
 export function createApp(env: AppEnv): Express {
   const app = express();
@@ -33,9 +38,51 @@ export function createApp(env: AppEnv): Express {
       maxAge: 600,
     }),
   );
-  app.use(express.json({ limit: "1mb", strict: true }));
+
+  if (!env.disableRateLimit) {
+    app.use(
+      API_PREFIX,
+      rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: 300,
+        standardHeaders: "draft-8",
+        legacyHeaders: false,
+      }),
+    );
+  }
 
   app.use(API_PREFIX, healthRouter);
+
+  const authRateLimiter = env.disableRateLimit
+    ? (_req: express.Request, _res: express.Response, next: express.NextFunction) => next()
+    : rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: 30,
+        standardHeaders: "draft-8",
+        legacyHeaders: false,
+      });
+
+  app.use(
+    `${API_PREFIX}/auth`,
+    authRateLimiter,
+    express.json({ limit: "64kb", strict: true }),
+    rejectUnsafeMongoKeys,
+    createAuthRouter(env),
+  );
+
+  app.use(
+    `${API_PREFIX}/vault`,
+    express.json({ limit: "20mb", strict: true }),
+    rejectUnsafeMongoKeys,
+    createVaultRouter(env),
+  );
+
+  app.use(
+    `${API_PREFIX}/sessions`,
+    express.json({ limit: "64kb", strict: true }),
+    rejectUnsafeMongoKeys,
+    createSessionsRouter(env),
+  );
 
   app.use(notFoundHandler);
   app.use(errorHandler);

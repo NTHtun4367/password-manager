@@ -439,6 +439,20 @@ export function VaultLifecycleShell() {
           }
           return manager.restoreFromBackup(rawJson, backupPassphrase, mode);
         }}
+        onGetLocalRecord={async () => {
+          const manager = managerRef.current;
+          if (!manager) {
+            return null;
+          }
+          return manager.getEncryptedRecord();
+        }}
+        onApplyRemoteVault={async (remote, pw) => {
+          const manager = managerRef.current;
+          if (!manager) {
+            return { ok: false, error: "Vault session is unavailable." };
+          }
+          return manager.applyRemoteVault(remote, pw);
+        }}
         onCopySecret={(value, label) => {
           void clipboardRef.current?.copySecret(value, label);
         }}

@@ -716,6 +716,87 @@ export class VaultSessionManager {
   }
 
   /**
+   * Reads the currently persisted encrypted record (never plaintext) for sync push.
+   */
+  async getEncryptedRecord(): Promise<LocalVaultRecord | null> {
+    return this.#storage.readEncrypted();
+  }
+
+  /**
+   * Persists a pulled remote encrypted envelope locally only after verifying
+   * decryption and AAD binding against the supplied master password.
+   */
+  async applyRemoteVault(
+    remote: {
+      accountId: string;
+      vaultId: string;
+      revision: number;
+      updatedAt: string;
+      envelope: EncryptedVaultEnvelope;
+    },
+    masterPassword: string,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (this.#isBusy) {
+      return { ok: false, error: "Another vault operation is in progress." };
+    }
+
+    this.#isBusy = true;
+    this.#error = null;
+    this.#emit();
+
+    let openedKey: Uint8Array<ArrayBuffer> | null = null;
+    try {
+      const opened = await this.#cryptoOps.openVaultEnvelope(
+        remote.envelope,
+        masterPassword,
+        {
+          accountId: remote.accountId,
+          vaultId: remote.vaultId,
+          revision: remote.revision,
+        },
+      );
+      openedKey = opened.vaultEncryptionKey;
+
+      const record: LocalVaultRecord = {
+        format: LOCAL_VAULT_FORMAT,
+        version: CRYPTO_VERSION,
+        accountId: remote.accountId,
+        vaultId: remote.vaultId,
+        revision: remote.revision,
+        updatedAt: remote.updatedAt,
+        envelope: remote.envelope,
+      };
+      await this.#storage.writeEncrypted(record);
+
+      this.#wipeSecrets();
+      this.#vaultEncryptionKey = openedKey;
+      openedKey = null;
+      this.#salt = opened.salt;
+      this.#activeKdfParams = opened.kdfParams;
+      this.#accountId = remote.accountId;
+      this.#vaultId = remote.vaultId;
+      this.#decryptedPayload = opened.payload;
+      this.#vaultExists = true;
+      this.#revision = remote.revision;
+      this.#lastLockReason = null;
+      this.#status = "unlocked";
+      this.#scheduleInactivityTimer();
+      return { ok: true };
+    } catch {
+      if (openedKey !== null) {
+        zeroize(openedKey);
+      }
+      return {
+        ok: false,
+        error: "Unable to decrypt pulled remote vault. Check your master password.",
+      };
+    } finally {
+      this.#isBusy = false;
+      this.#emit();
+    }
+  }
+
+  /**
    * Immediately wipes the in-memory Vault Encryption Key and decrypted state.
    * Safe to call repeatedly (idempotent).
    */
