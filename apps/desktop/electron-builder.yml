@@ -1,0 +1,35 @@
+appId: com.vaultzero.desktop
+productName: VaultZero
+copyright: Copyright © 2026 VaultZero
+asar: true
+
+directories:
+  output: release
+
+files:
+  - dist/main/main.cjs
+  - dist/preload/index.cjs
+  - package.json
+  - "!**/node_modules/**"
+
+extraResources:
+  - from: ../web/out
+    to: web
+    filter:
+      - "**/*"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  verifyUpdateCodeSignature: false
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: VaultZero
+  deleteAppDataOnUninstall: false

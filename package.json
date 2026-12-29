@@ -21,12 +21,14 @@
     "lint": "npm run lint --workspaces",
     "typecheck": "npm run build:packages && npm run typecheck --workspaces",
     "test": "npm run test --workspaces",
+    "test:e2e": "playwright test",
     "clean": "npm run clean --workspaces",
     "db:up": "docker compose up -d mongodb",
     "db:down": "docker compose down"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
+    "@playwright/test": "^1.66.1",
     "concurrently": "^10.1.0",
     "eslint": "^9.0.0",
     "typescript": "^5.9.3",

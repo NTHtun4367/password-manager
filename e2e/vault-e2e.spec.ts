@@ -1,0 +1,140 @@
+import fs from "node:fs/promises";
+import { expect, test } from "@playwright/test";
+
+test("full zero-knowledge vault E2E lifecycle", async ({ page }) => {
+  const masterPassword = "E2E-Correct-Horse-Battery-Staple!";
+  const backupPassword = "E2E-Encrypted-Backup-Passphrase!";
+
+  await page.goto("/");
+
+  // 1. Create vault (verifies unrecoverability warning + acknowledgment).
+  await expect(
+    page.getByRole("heading", { name: "Create Local Encrypted Vault" }),
+  ).toBeVisible();
+  await page.getByLabel("Master Password", { exact: true }).fill(masterPassword);
+  await page.getByLabel("Confirm Master Password").fill(masterPassword);
+  await page
+    .getByLabel(/cannot reset or recover a forgotten master password/i)
+    .check();
+  await page.getByRole("button", { name: "Create Vault" }).click();
+
+  await expect(page.getByRole("heading", { name: "Your Vault" })).toBeVisible();
+
+  // 2. Add credential using the CSPRNG password generator.
+  await page.getByRole("button", { name: "New entry" }).click();
+  await page.getByLabel("Title").fill("GitHub Work");
+  await page.getByLabel("Category", { exact: true }).selectOption("Work");
+  await page.getByLabel("Username / Email").fill("alice@corp.example.com");
+  await page.getByLabel("Website URL").fill("https://github.com/login");
+  await page.getByLabel("Notes").fill("Primary engineering login");
+
+  await page.getByRole("button", { name: "Generate" }).click();
+  const generatedPassword = (
+    await page.getByTestId("generated-password").textContent()
+  )?.trim();
+  expect(generatedPassword?.length).toBe(20);
+  await page.getByRole("button", { name: "Use password" }).click();
+  await page.getByRole("button", { name: "Save entry" }).click();
+
+  const entriesList = page.getByRole("list", { name: "Vault entries" });
+  await expect(entriesList.getByRole("button", { name: /GitHub Work/i })).toBeVisible();
+
+  // Password is masked by default; reveal shows the generated CSPRNG password.
+  await expect(page.getByTestId("detail-password")).toHaveText("••••••••••••");
+  await page.getByRole("button", { name: "Reveal password" }).click();
+  await expect(page.getByTestId("detail-password")).toHaveText(generatedPassword ?? "");
+
+  // 3. Edit credential.
+  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("Title").fill("GitHub Enterprise");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(
+    entriesList.getByRole("button", { name: /GitHub Enterprise/i }),
+  ).toBeVisible();
+
+  // 4. Add a second credential, search, and delete the second credential.
+  await page.getByRole("button", { name: "New entry" }).click();
+  await page.getByLabel("Title").fill("Temp Service");
+  await page.getByLabel("Category", { exact: true }).selectOption("Personal");
+  await page.getByLabel("Username / Email").fill("temp@example.com");
+  await page.getByLabel("Password", { exact: true }).fill("TempPassword!234");
+  await page.getByRole("button", { name: "Save entry" }).click();
+
+  await page.getByRole("searchbox", { name: "Search vault entries" }).fill("temp@example");
+  await expect(entriesList.getByRole("button", { name: /Temp Service/i })).toBeVisible();
+  await expect(
+    entriesList.getByRole("button", { name: /GitHub Enterprise/i }),
+  ).toHaveCount(0);
+
+  await entriesList.getByRole("button", { name: /Temp Service/i }).click();
+  await page.getByRole("button", { name: "Delete entry" }).click();
+  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await page.getByRole("searchbox", { name: "Search vault entries" }).fill("");
+  await expect(
+    entriesList.getByRole("button", { name: /Temp Service/i }),
+  ).toHaveCount(0);
+  await expect(
+    entriesList.getByRole("button", { name: /GitHub Enterprise/i }),
+  ).toBeVisible();
+
+  // 5. Lock vault, fail unlock with wrong password, then unlock with correct password.
+  await page.getByRole("button", { name: "Lock" }).click();
+  await expect(page.getByRole("heading", { name: "Unlock Vault" })).toBeVisible();
+
+  await page.getByLabel("Master Password").fill("Totally-Wrong-Password!");
+  await page.getByRole("button", { name: "Unlock Vault" }).click();
+  await expect(
+    page.getByText("Unable to unlock vault. Please check your master password."),
+  ).toBeVisible();
+
+  await page.getByLabel("Master Password").fill(masterPassword);
+  await page.getByRole("button", { name: "Unlock Vault" }).click();
+  await expect(page.getByRole("heading", { name: "Your Vault" })).toBeVisible();
+  await expect(
+    page
+      .getByRole("list", { name: "Vault entries" })
+      .getByRole("button", { name: /GitHub Enterprise/i }),
+  ).toBeVisible();
+
+  // 6. Export encrypted `.pmvault.json` backup and verify zero plaintext leaks.
+  await page.getByRole("button", { name: "Export" }).click();
+  await page.getByLabel("Backup Password", { exact: true }).fill(backupPassword);
+  await page.getByLabel("Confirm Backup Password").fill(backupPassword);
+
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export .pmvault.json" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/\.pmvault\.json$/);
+
+  const downloadPath = await download.path();
+  expect(downloadPath).toBeTruthy();
+  const exportedRaw = await fs.readFile(downloadPath!, "utf8");
+  expect(exportedRaw).not.toContain("GitHub Enterprise");
+  expect(exportedRaw).not.toContain("alice@corp.example.com");
+  expect(exportedRaw).not.toContain(generatedPassword ?? "NONEMPTY");
+  expect(exportedRaw).not.toContain(backupPassword);
+  expect(JSON.parse(exportedRaw).envelopeSha256).toMatch(/^[0-9a-f]{64}$/);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  // 7. Restore backup into a clean fresh vault session and verify recovered entry.
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Create Local Encrypted Vault" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Restore backup" }).click();
+  await page
+    .getByLabel("Backup file (.pmvault.json)")
+    .setInputFiles(downloadPath!);
+  await expect(page.getByText(/Checksum verified/i)).toBeVisible();
+
+  await page.getByLabel("Backup Password", { exact: true }).fill(backupPassword);
+  await page.getByRole("button", { name: "Verify & Restore" }).click();
+  await expect(page.getByRole("heading", { name: "Your Vault" })).toBeVisible();
+  await expect(
+    page
+      .getByRole("list", { name: "Vault entries" })
+      .getByRole("button", { name: /GitHub Enterprise/i }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Reveal password" }).click();
+  await expect(page.getByTestId("detail-password")).toHaveText(generatedPassword ?? "");
+});
