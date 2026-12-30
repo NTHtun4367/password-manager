@@ -39,10 +39,20 @@ test("full zero-knowledge vault E2E lifecycle", async ({ page, browser }) => {
   const entriesList = page.getByRole("list", { name: "Vault entries" });
   await expect(entriesList.getByRole("button", { name: /GitHub Work/i })).toBeVisible();
 
-  // Password is masked by default; reveal shows the generated CSPRNG password.
+  // Password is masked by default; Reveal requires Master Password verification.
   await expect(page.getByTestId("detail-password")).toHaveText("••••••••••••");
   await page.getByRole("button", { name: "Reveal password" }).click();
+  const revealDialog = page.getByRole("dialog");
+  await expect(revealDialog).toBeVisible();
+  await revealDialog.getByLabel("Master Password", { exact: true }).fill("Wrong-Reprompt-Password!");
+  await revealDialog.getByRole("button", { name: "Verify & Reveal" }).click();
+  await expect(revealDialog.getByText(/Incorrect master password/i)).toBeVisible();
+  await expect(page.getByTestId("detail-password")).toHaveText("••••••••••••");
+
+  await revealDialog.getByLabel("Master Password", { exact: true }).fill(masterPassword);
+  await revealDialog.getByRole("button", { name: "Verify & Reveal" }).click();
   await expect(page.getByTestId("detail-password")).toHaveText(generatedPassword ?? "");
+  await expect(page.getByTestId("reveal-countdown")).toBeVisible();
 
   // 3. Edit credential.
   await page.getByRole("button", { name: "Edit" }).click();
@@ -157,6 +167,8 @@ test("full zero-knowledge vault E2E lifecycle", async ({ page, browser }) => {
       .getByRole("button", { name: /GitHub Enterprise/i }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Reveal password" }).click();
+  await page.getByRole("dialog").getByLabel("Master Password", { exact: true }).fill(masterPassword);
+  await page.getByRole("dialog").getByRole("button", { name: "Verify & Reveal" }).click();
   await expect(page.getByTestId("detail-password")).toHaveText(generatedPassword ?? "");
 
   // 8. Restore backup into a clean fresh browser context and verify recovered entry.
@@ -185,6 +197,8 @@ test("full zero-knowledge vault E2E lifecycle", async ({ page, browser }) => {
         .getByRole("button", { name: /GitHub Enterprise/i }),
     ).toBeVisible();
     await freshPage.getByRole("button", { name: "Reveal password" }).click();
+    await freshPage.getByRole("dialog").getByLabel("Master Password", { exact: true }).fill(backupPassword);
+    await freshPage.getByRole("dialog").getByRole("button", { name: "Verify & Reveal" }).click();
     await expect(freshPage.getByTestId("detail-password")).toHaveText(
       generatedPassword ?? "",
     );

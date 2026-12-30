@@ -8,6 +8,7 @@ import {
   encryptBackup,
   openVaultEnvelope,
   sealVaultEnvelopeWithKey,
+  verifyVaultMasterPassword,
   zeroize,
   type CreatedVaultResult,
   type EncryptBackupOptions,
@@ -94,6 +95,11 @@ export interface VaultCryptoOperations {
     rawBackup: unknown,
     backupPassphrase: string,
   ) => Promise<VaultPayload>;
+  verifyVaultMasterPassword?: (
+    rawEnvelope: unknown,
+    candidatePassword: string,
+    context: VaultAadContext,
+  ) => Promise<boolean>;
 }
 
 export type RestoreBackupMode = "replace" | "merge";
@@ -157,6 +163,7 @@ export class VaultSessionManager {
       sealVaultEnvelopeWithKey,
       encryptBackup,
       decryptBackup,
+      verifyVaultMasterPassword,
     };
 
     if (options.subscribeSystemLock) {
@@ -719,6 +726,87 @@ export class VaultSessionManager {
       this.#isBusy = false;
       this.#emit();
     }
+  }
+
+  /**
+   * Re-verifies the user's Master Password strictly on the client against the
+   * active encrypted vault envelope without storing the password or calling any server.
+   * Zeroizes all temporary key/plaintext buffers immediately after checking.
+   *
+   * Returns false ONLY for an empty or incorrect master password.
+   * Throws a descriptive Error if the vault is locked or storage/crypto fails so
+   * the UI never misreports a runtime/HMR/storage error as an incorrect password.
+   */
+  async verifyMasterPassword(candidatePassword: string): Promise<boolean> {
+    if (candidatePassword.length === 0) {
+      return false;
+    }
+
+    if (this.#status !== "unlocked" || !this.#vaultEncryptionKey) {
+      throw new Error("Vault is locked. Unlock your vault and try again.");
+    }
+
+    let record: LocalVaultRecord | null;
+    try {
+      record = await this.#storage.readEncrypted();
+    } catch {
+      throw new Error("Unable to read encrypted vault from local storage.");
+    }
+
+    if (!record) {
+      throw new Error("No encrypted vault record found. Please lock and unlock again.");
+    }
+    if (this.#status !== "unlocked" || !this.#vaultEncryptionKey) {
+      throw new Error("Vault is locked. Unlock your vault and try again.");
+    }
+
+    const context: VaultAadContext = {
+      accountId: record.accountId,
+      vaultId: record.vaultId,
+      revision: record.revision,
+    };
+
+    const verifier = this.#cryptoOps.verifyVaultMasterPassword;
+
+    let ok = false;
+    if (typeof verifier === "function") {
+      ok = await verifier(record.envelope, candidatePassword, context);
+    } else {
+      // Fallback if a running dev server cached an older @vaultzero/crypto barrel
+      // before verifyVaultMasterPassword was compiled into dist/.
+      let openedKey: Uint8Array<ArrayBuffer> | null = null;
+      try {
+        const opened = await this.#cryptoOps.openVaultEnvelope(
+          record.envelope,
+          candidatePassword,
+          context,
+        );
+        openedKey = opened.vaultEncryptionKey;
+        ok = true;
+      } catch (error) {
+        if (error instanceof CryptoAuthenticationError) {
+          ok = false;
+        } else {
+          throw new Error(
+            "Unable to verify master password. Please restart the dev server and try again.",
+          );
+        }
+      } finally {
+        if (openedKey !== null) {
+          zeroize(openedKey);
+        }
+      }
+    }
+
+    // Fail closed if the vault locked while Argon2id was running.
+    if (this.#status !== "unlocked" || !this.#vaultEncryptionKey) {
+      throw new Error("Vault locked while verifying. Unlock your vault and try again.");
+    }
+
+    if (ok) {
+      this.#scheduleInactivityTimer();
+    }
+    return ok;
   }
 
   /**

@@ -382,6 +382,78 @@ export async function openVaultEnvelope(
 }
 
 /**
+ * Verifies a candidate master password locally against the active encrypted vault
+ * envelope by re-deriving VEK with the envelope's salt/Argon2id parameters and
+ * authenticating the AES-256-GCM tag and canonical AAD.
+ *
+ * Security invariants:
+ * - Zeroizes authKey immediately after HKDF derivation.
+ * - Zeroizes vaultEncryptionKey and decrypted plaintext buffer in finally.
+ * - Fails closed (returns false) for empty passwords, authentication failures,
+ *   or invalid envelopes without retaining or throwing sensitive data.
+ */
+export async function verifyVaultMasterPassword(
+  rawEnvelope: unknown,
+  candidatePassword: string,
+  context: VaultAadContext,
+): Promise<boolean> {
+  if (candidatePassword.length === 0) {
+    return false;
+  }
+
+  let envelope: EncryptedVaultEnvelope;
+  try {
+    envelope = parseEnvelopeStrict(rawEnvelope);
+  } catch {
+    return false;
+  }
+
+  const salt = decodeBase64Url(envelope.salt);
+  const nonce = decodeBase64Url(envelope.nonce);
+  const ciphertext = decodeBase64Url(envelope.ciphertext);
+  const tag = decodeBase64Url(envelope.tag);
+
+  const aad = buildVaultAad(
+    {
+      version: envelope.version,
+      kdf: envelope.kdf,
+      kdfParams: envelope.kdfParams,
+      salt,
+      cipher: envelope.cipher,
+    },
+    context,
+  );
+
+  let vaultEncryptionKey: Uint8Array<ArrayBuffer> | undefined;
+  let authKey: Uint8Array | undefined;
+  let plaintextBytes: Uint8Array | undefined;
+  try {
+    const derived = await deriveVaultKeysAsync(
+      candidatePassword,
+      salt,
+      envelope.kdfParams,
+    );
+    vaultEncryptionKey = derived.vaultEncryptionKey;
+    authKey = derived.authKey;
+    zeroizeAll(authKey);
+    authKey = undefined;
+
+    plaintextBytes = await decryptAes256Gcm(
+      vaultEncryptionKey,
+      ciphertext,
+      tag,
+      nonce,
+      aad,
+    );
+    return true;
+  } catch {
+    return false;
+  } finally {
+    zeroizeAll(vaultEncryptionKey, authKey, plaintextBytes);
+  }
+}
+
+/**
  * Re-encrypts a validated VaultPayload using an already-derived in-memory
  * Vault Encryption Key and a fresh 96-bit CSPRNG nonce.
  */

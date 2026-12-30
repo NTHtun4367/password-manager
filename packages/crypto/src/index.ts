@@ -29,6 +29,7 @@ export {
   openVaultEnvelope,
   sealVaultEnvelopeWithKey,
   verifyBackupChecksum,
+  verifyVaultMasterPassword,
   type CreatedVaultResult,
   type EncryptBackupOptions,
   type EncryptEnvelopeOptions,

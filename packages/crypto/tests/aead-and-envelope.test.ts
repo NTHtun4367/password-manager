@@ -19,6 +19,7 @@ import {
   randomBytes,
   sealVaultEnvelopeWithKey,
   utf8Encode,
+  verifyVaultMasterPassword,
   zeroize,
   type VaultAadContext,
 } from "../src/index.js";
@@ -352,5 +353,42 @@ describe("AES-256-GCM test vectors, roundtrips, tampering, and nonce uniqueness"
     } finally {
       zeroize(created.vaultEncryptionKey);
     }
+  });
+
+  it("verifies master password locally against active envelope and fails closed on mismatch or tampering", async () => {
+    const masterPassword = "reprompt-verify-master-password";
+    const created = await createVaultEnvelope(
+      samplePayload,
+      masterPassword,
+      sampleContext,
+      { kdfParams: ARGON2ID_FAST_TEST_PROFILE },
+    );
+    zeroize(created.vaultEncryptionKey);
+
+    expect(
+      await verifyVaultMasterPassword(created.envelope, masterPassword, sampleContext),
+    ).toBe(true);
+    expect(
+      await verifyVaultMasterPassword(created.envelope, "wrong-password", sampleContext),
+    ).toBe(false);
+    expect(
+      await verifyVaultMasterPassword(created.envelope, "", sampleContext),
+    ).toBe(false);
+    expect(
+      await verifyVaultMasterPassword(created.envelope, masterPassword, {
+        ...sampleContext,
+        revision: sampleContext.revision + 1,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyVaultMasterPassword(
+        { ...created.envelope, tag: flipByte(created.envelope.tag, 0) },
+        masterPassword,
+        sampleContext,
+      ),
+    ).toBe(false);
+    expect(
+      await verifyVaultMasterPassword({ invalid: true }, masterPassword, sampleContext),
+    ).toBe(false);
   });
 });

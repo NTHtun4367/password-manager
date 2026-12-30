@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Briefcase,
   Cloud,
@@ -45,12 +45,15 @@ import {
 import type { RestoreBackupMode } from "@/lib/vault-session";
 import { ExportBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
 import { EntryFormDialog } from "./EntryFormDialog";
+import { MasterPasswordPromptModal } from "./MasterPasswordPromptModal";
 import {
   LOCAL_ONLY_SYNC_STATUS,
   SyncErrorBanner,
   SyncStatusBadge,
   type SyncStatus,
 } from "./SyncPanel";
+
+export const REVEAL_AUTO_MASK_SECONDS = 30;
 
 export interface VaultWorkspaceProps {
   entries: ReadonlyArray<VaultEntry>;
@@ -61,6 +64,7 @@ export interface VaultWorkspaceProps {
   clipboardStatus: ClipboardStatus | null;
   syncStatus?: SyncStatus | undefined;
   onOpenSync?: (() => void) | undefined;
+  onVerifyMasterPassword: (masterPassword: string) => Promise<boolean>;
   onAddEntry: (
     input: VaultLoginEntryInput,
   ) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
@@ -149,6 +153,7 @@ export function VaultWorkspace({
   clipboardStatus,
   syncStatus = LOCAL_ONLY_SYNC_STATUS,
   onOpenSync,
+  onVerifyMasterPassword,
   onAddEntry,
   onUpdateEntry,
   onDeleteEntry,
@@ -162,6 +167,14 @@ export function VaultWorkspace({
   const [selectedCategory, setSelectedCategory] = useState<string>(ALL_CATEGORIES);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [revealedEntryId, setRevealedEntryId] = useState<string | null>(null);
+  const [revealSecondsRemaining, setRevealSecondsRemaining] = useState<number | null>(
+    null,
+  );
+  const [pendingAuthAction, setPendingAuthAction] = useState<
+    | null
+    | { kind: "reveal"; entryId: string; entryTitle: string }
+    | { kind: "copy-password"; entryId: string; entryTitle: string }
+  >(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [backupDialog, setBackupDialog] = useState<"closed" | "export" | "restore">(
     "closed",
@@ -171,6 +184,48 @@ export function VaultWorkspace({
     | { mode: "create" }
     | { mode: "edit"; entry: LoginVaultEntry }
   >({ mode: "closed" });
+  const revealIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const clearRevealedPassword = useCallback(() => {
+    if (revealIntervalRef.current !== null) {
+      clearInterval(revealIntervalRef.current);
+      revealIntervalRef.current = null;
+    }
+    setRevealedEntryId(null);
+    setRevealSecondsRemaining(null);
+  }, []);
+
+  const startRevealAutoMask = useCallback((entryId: string) => {
+    if (revealIntervalRef.current !== null) {
+      clearInterval(revealIntervalRef.current);
+      revealIntervalRef.current = null;
+    }
+    setRevealedEntryId(entryId);
+    setRevealSecondsRemaining(REVEAL_AUTO_MASK_SECONDS);
+    let remaining = REVEAL_AUTO_MASK_SECONDS;
+    revealIntervalRef.current = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        if (revealIntervalRef.current !== null) {
+          clearInterval(revealIntervalRef.current);
+          revealIntervalRef.current = null;
+        }
+        setRevealedEntryId(null);
+        setRevealSecondsRemaining(null);
+        return;
+      }
+      setRevealSecondsRemaining(remaining);
+    }, 1_000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (revealIntervalRef.current !== null) {
+        clearInterval(revealIntervalRef.current);
+        revealIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   const categories = useMemo(() => getAvailableCategories(entries), [entries]);
   const categoryCounts = useMemo(() => {
@@ -223,15 +278,51 @@ export function VaultWorkspace({
         setSelectedEntryId(null);
       }
       if (revealedEntryId === id) {
-        setRevealedEntryId(null);
+        clearRevealedPassword();
+      }
+      if (pendingAuthAction?.entryId === id) {
+        setPendingAuthAction(null);
       }
     }
   }
 
+  function handleSelectCategory(category: string) {
+    if (category.toLowerCase() !== selectedCategory.toLowerCase()) {
+      clearRevealedPassword();
+      setPendingAuthAction(null);
+    }
+    setSelectedCategory(category);
+  }
+
+  function handleSearchChange(query: string) {
+    clearRevealedPassword();
+    setSearchQuery(query);
+  }
+
   function handleSelectEntry(id: string) {
     setSelectedEntryId(id);
-    setRevealedEntryId(null);
+    clearRevealedPassword();
+    setPendingAuthAction(null);
     setConfirmDeleteId(null);
+  }
+
+  function handleAuthorizedAction() {
+    const action = pendingAuthAction;
+    setPendingAuthAction(null);
+    if (!action) {
+      return;
+    }
+
+    const target = entries.find((entry) => entry.id === action.entryId);
+    if (!target || target.kind !== "login" || !target.password) {
+      return;
+    }
+
+    if (action.kind === "reveal") {
+      startRevealAutoMask(target.id);
+    } else if (action.kind === "copy-password") {
+      onCopySecret(target.password, "Password");
+    }
   }
 
   return (
@@ -274,7 +365,7 @@ export function VaultWorkspace({
                     role="tab"
                     aria-selected={active}
                     aria-label={category}
-                    onClick={() => setSelectedCategory(category)}
+                    onClick={() => handleSelectCategory(category)}
                     className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       active
                         ? "bg-accent text-accent-foreground shadow-2xs"
@@ -392,7 +483,7 @@ export function VaultWorkspace({
             <Input
               type="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => handleSearchChange(e.target.value)}
               placeholder="Search titles, usernames, or URLs…"
               aria-label="Search vault entries"
               className="h-9 rounded-lg bg-muted/50 pl-9 text-sm transition-colors focus-visible:bg-card"
@@ -436,7 +527,7 @@ export function VaultWorkspace({
             <Input
               type="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => handleSearchChange(e.target.value)}
               placeholder="Search titles, usernames, or URLs…"
               aria-label="Search vault entries mobile"
               className="h-9 bg-background pl-9"
@@ -450,7 +541,7 @@ export function VaultWorkspace({
                 <button
                   key={category}
                   type="button"
-                  onClick={() => setSelectedCategory(category)}
+                  onClick={() => handleSelectCategory(category)}
                   className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                     active
                       ? "bg-primary text-primary-foreground"
@@ -705,9 +796,19 @@ export function VaultWorkspace({
 
                     <div className="flex items-center justify-between gap-4 border-b px-5 py-4">
                       <div className="min-w-0 flex-1">
-                        <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                          Password
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                            Password
+                          </span>
+                          {isPasswordRevealed && revealSecondsRemaining !== null ? (
+                            <span
+                              data-testid="reveal-countdown"
+                              className="rounded-full bg-warning-muted px-2 py-0.5 font-mono text-[10px] font-medium text-warning tabular-nums"
+                            >
+                              Hides in {revealSecondsRemaining}s
+                            </span>
+                          ) : null}
+                        </div>
                         <p
                           data-testid="detail-password"
                           className="mt-1 break-all font-mono text-sm font-medium text-foreground"
@@ -728,11 +829,17 @@ export function VaultWorkspace({
                               isPasswordRevealed ? "Hide password" : "Reveal password"
                             }
                             aria-pressed={isPasswordRevealed}
-                            onClick={() =>
-                              setRevealedEntryId(
-                                isPasswordRevealed ? null : selectedEntry.id,
-                              )
-                            }
+                            onClick={() => {
+                              if (isPasswordRevealed) {
+                                clearRevealedPassword();
+                              } else {
+                                setPendingAuthAction({
+                                  kind: "reveal",
+                                  entryId: selectedEntry.id,
+                                  entryTitle: selectedEntry.title,
+                                });
+                              }
+                            }}
                           >
                             {isPasswordRevealed ? (
                               <EyeOff className="size-4" aria-hidden="true" />
@@ -744,9 +851,13 @@ export function VaultWorkspace({
                             variant="outline"
                             size="icon"
                             aria-label="Copy password"
-                            onClick={() =>
-                              onCopySecret(selectedEntry.password ?? "", "Password")
-                            }
+                            onClick={() => {
+                              setPendingAuthAction({
+                                kind: "copy-password",
+                                entryId: selectedEntry.id,
+                                entryTitle: selectedEntry.title,
+                              });
+                            }}
                           >
                             <Copy className="size-4" aria-hidden="true" />
                           </Button>
@@ -878,6 +989,25 @@ export function VaultWorkspace({
           onClose={() => setBackupDialog("closed")}
         />
       ) : null}
+
+      <MasterPasswordPromptModal
+        open={pendingAuthAction !== null}
+        actionDescription={
+          pendingAuthAction?.kind === "reveal"
+            ? `Verify Master Password to reveal password for ${pendingAuthAction.entryTitle}`
+            : pendingAuthAction?.kind === "copy-password"
+              ? `Verify Master Password to copy password for ${pendingAuthAction.entryTitle}`
+              : ""
+        }
+        confirmLabel={
+          pendingAuthAction?.kind === "copy-password"
+            ? "Verify & Copy"
+            : "Verify & Reveal"
+        }
+        onVerify={onVerifyMasterPassword}
+        onVerified={handleAuthorizedAction}
+        onClose={() => setPendingAuthAction(null)}
+      />
     </div>
   );
 }

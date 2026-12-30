@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VaultEntry } from "@vaultzero/shared";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
+import { MasterPasswordPromptModal } from "@/components/vault/MasterPasswordPromptModal";
 import { PasswordGeneratorPanel } from "@/components/vault/PasswordGeneratorPanel";
 import { VaultWorkspace } from "@/components/vault/VaultWorkspace";
 import type { VaultLoginEntryInput } from "@/lib/vault-entries";
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
 });
 
@@ -70,8 +72,12 @@ describe("PasswordGeneratorPanel component", () => {
 });
 
 describe("VaultWorkspace component", () => {
-  it("masks password by default, toggles reveal, filters by category and search, and triggers copy", () => {
+  it("requires Master Password verification before reveal/copy, blocks wrong password, clears input, and auto-re-masks after 30s", async () => {
     const onCopySecret = vi.fn();
+    const onVerifyMasterPassword = vi.fn(
+      async (pw: string) => pw === "CorrectMaster!1",
+    );
+
     render(
       <VaultWorkspace
         entries={seedEntries}
@@ -80,6 +86,7 @@ describe("VaultWorkspace component", () => {
         storageLabel="Electron encrypted userData file"
         isBusy={false}
         clipboardStatus={{ label: "Password", secondsRemaining: 28 }}
+        onVerifyMasterPassword={onVerifyMasterPassword}
         onAddEntry={async () => ({ ok: true, id: "new-id" })}
         onUpdateEntry={async () => ({ ok: true })}
         onDeleteEntry={async () => ({ ok: true })}
@@ -95,15 +102,72 @@ describe("VaultWorkspace component", () => {
     expect(screen.getByTestId("detail-password").textContent).toBe("••••••••••••");
     expect(screen.getByRole("status").textContent).toContain("28s");
 
-    // Reveal toggle shows actual password and hides it again.
+    // Clicking Reveal opens re-prompt modal instead of unmasking immediately.
     fireEvent.click(screen.getByRole("button", { name: "Reveal password" }));
-    expect(screen.getByTestId("detail-password").textContent).toBe("SuperSecretPassword!1");
-    fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+    const revealDialog = screen.getByRole("dialog");
+    expect(within(revealDialog).getByText(/reveal password for GitHub/i)).toBeTruthy();
     expect(screen.getByTestId("detail-password").textContent).toBe("••••••••••••");
 
-    // Copy password calls handler with secret value.
+    // Wrong password blocks reveal, shows inline error, and clears input.
+    const revealInput = within(revealDialog).getByLabelText("Master Password") as HTMLInputElement;
+    fireEvent.change(revealInput, { target: { value: "WrongPass!" } });
+    fireEvent.click(within(revealDialog).getByRole("button", { name: "Verify & Reveal" }));
+    await waitFor(() => {
+      expect(within(revealDialog).getByRole("alert").textContent).toMatch(/Incorrect master password/i);
+    });
+    expect(revealInput.value).toBe("");
+    expect(screen.getByTestId("detail-password").textContent).toBe("••••••••••••");
+
+    // Correct password unmasks password and starts 30s countdown.
+    vi.useFakeTimers();
+    fireEvent.change(revealInput, { target: { value: "CorrectMaster!1" } });
+    await act(async () => {
+      fireEvent.click(within(revealDialog).getByRole("button", { name: "Verify & Reveal" }));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("detail-password").textContent).toBe("SuperSecretPassword!1");
+    expect(screen.getByTestId("reveal-countdown").textContent).toContain("30s");
+
+    // Auto-re-masks after 30 seconds.
+    await act(async () => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(screen.getByTestId("detail-password").textContent).toBe("••••••••••••");
+    expect(screen.queryByTestId("reveal-countdown")).toBeNull();
+    vi.useRealTimers();
+
+    // Switching entries re-masks an already revealed password immediately.
+    fireEvent.click(screen.getByRole("button", { name: "Reveal password" }));
+    const secondRevealDialog = screen.getByRole("dialog");
+    fireEvent.change(within(secondRevealDialog).getByLabelText("Master Password"), {
+      target: { value: "CorrectMaster!1" },
+    });
+    fireEvent.click(within(secondRevealDialog).getByRole("button", { name: "Verify & Reveal" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("detail-password").textContent).toBe("SuperSecretPassword!1");
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Savings Bank/i }));
+    expect(screen.getByTestId("detail-password").textContent).toBe("••••••••••••");
+
+    // Copy password requires verification: wrong password blocks copy; correct allows copy.
     fireEvent.click(screen.getByRole("button", { name: "Copy password" }));
-    expect(onCopySecret).toHaveBeenCalledWith("SuperSecretPassword!1", "Password");
+    const copyDialog = screen.getByRole("dialog");
+    expect(within(copyDialog).getByText(/copy password for Savings Bank/i)).toBeTruthy();
+    const copyInput = within(copyDialog).getByLabelText("Master Password") as HTMLInputElement;
+    fireEvent.change(copyInput, { target: { value: "WrongPass!" } });
+    fireEvent.click(within(copyDialog).getByRole("button", { name: "Verify & Copy" }));
+    await waitFor(() => {
+      expect(within(copyDialog).getByRole("alert").textContent).toMatch(/Incorrect master password/i);
+    });
+    expect(onCopySecret).not.toHaveBeenCalled();
+    expect(copyInput.value).toBe("");
+
+    fireEvent.change(copyInput, { target: { value: "CorrectMaster!1" } });
+    fireEvent.click(within(copyDialog).getByRole("button", { name: "Verify & Copy" }));
+    await waitFor(() => {
+      expect(onCopySecret).toHaveBeenCalledWith("BankPassword!2", "Password");
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     // Category filter narrows entries.
     fireEvent.click(screen.getByRole("tab", { name: "Finance" }));
@@ -138,6 +202,7 @@ describe("VaultWorkspace component", () => {
         storageLabel="Electron encrypted userData file"
         isBusy={false}
         clipboardStatus={null}
+        onVerifyMasterPassword={async () => true}
         onAddEntry={onAddEntry}
         onUpdateEntry={async () => ({ ok: true })}
         onDeleteEntry={onDeleteEntry}
@@ -202,6 +267,7 @@ describe("VaultWorkspace component", () => {
         isBusy={false}
         clipboardStatus={null}
         onOpenSync={onOpenSync}
+        onVerifyMasterPassword={async () => true}
         onAddEntry={async () => ({ ok: true, id: "new-id" })}
         onUpdateEntry={async () => ({ ok: true })}
         onDeleteEntry={async () => ({ ok: true })}
@@ -236,6 +302,7 @@ describe("VaultWorkspace component", () => {
           lastSyncedAt: "2026-12-30T03:00:00.000Z",
         }}
         onOpenSync={onOpenSync}
+        onVerifyMasterPassword={async () => true}
         onAddEntry={async () => ({ ok: true, id: "new-id" })}
         onUpdateEntry={async () => ({ ok: true })}
         onDeleteEntry={async () => ({ ok: true })}
@@ -267,6 +334,7 @@ describe("VaultWorkspace component", () => {
           lastSyncedAt: null,
         }}
         onOpenSync={onOpenSync}
+        onVerifyMasterPassword={async () => true}
         onAddEntry={async () => ({ ok: true, id: "new-id" })}
         onUpdateEntry={async () => ({ ok: true })}
         onDeleteEntry={async () => ({ ok: true })}
@@ -283,6 +351,106 @@ describe("VaultWorkspace component", () => {
     expect(screen.getByTestId("sync-error-banner").textContent).toContain(
       "Database is temporarily unavailable.",
     );
+  });
+});
+
+describe("MasterPasswordPromptModal component", () => {
+  it("supports show/hide toggle, loading state, and clears password input after submit or cancel/reopen", async () => {
+    let resolveVerify: ((ok: boolean) => void) | undefined;
+    const onVerify = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveVerify = resolve;
+        }),
+    );
+    const onVerified = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <MasterPasswordPromptModal
+        open
+        actionDescription="Verify Master Password to reveal password for GitHub"
+        confirmLabel="Verify & Reveal"
+        onVerify={onVerify}
+        onVerified={onVerified}
+        onClose={onClose}
+      />,
+    );
+
+    const input = screen.getByLabelText("Master Password") as HTMLInputElement;
+    expect(input.type).toBe("password");
+    fireEvent.click(screen.getByRole("button", { name: "Show master password" }));
+    expect(input.type).toBe("text");
+    fireEvent.click(screen.getByRole("button", { name: "Hide master password" }));
+    expect(input.type).toBe("password");
+
+    fireEvent.change(input, { target: { value: "MySecretMaster!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify & Reveal" }));
+
+    // Immediately cleared and shows loading spinner while Argon2id runs.
+    expect(input.value).toBe("");
+    expect(screen.getByRole("button", { name: /Verifying/i }).hasAttribute("disabled")).toBe(
+      true,
+    );
+
+    await act(async () => {
+      resolveVerify?.(true);
+    });
+    expect(onVerified).toHaveBeenCalledTimes(1);
+
+    // Cancel clears input cleanly when closed and reopened.
+    rerender(
+      <MasterPasswordPromptModal
+        open={false}
+        actionDescription="Verify Master Password to copy password for GitHub"
+        confirmLabel="Verify & Copy"
+        onVerify={onVerify}
+        onVerified={onVerified}
+        onClose={onClose}
+      />,
+    );
+    rerender(
+      <MasterPasswordPromptModal
+        open
+        actionDescription="Verify Master Password to copy password for GitHub"
+        confirmLabel="Verify & Copy"
+        onVerify={onVerify}
+        onVerified={onVerified}
+        onClose={onClose}
+      />,
+    );
+    const reopenedInput = screen.getByLabelText("Master Password") as HTMLInputElement;
+    expect(reopenedInput.value).toBe("");
+    fireEvent.change(reopenedInput, { target: { value: "PartialSecret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces real verification errors instead of misreporting them as wrong password", async () => {
+    const onVerify = vi.fn(async () => {
+      throw new Error("Unable to read encrypted vault from local storage.");
+    });
+    render(
+      <MasterPasswordPromptModal
+        open
+        actionDescription="Verify Master Password to copy password for GitHub"
+        confirmLabel="Verify & Copy"
+        onVerify={onVerify}
+        onVerified={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText("Master Password") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "CorrectPass!123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify & Copy" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Unable to read encrypted vault from local storage.",
+      );
+    });
+    expect(input.value).toBe("");
   });
 });
 

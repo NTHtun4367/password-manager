@@ -240,4 +240,74 @@ describe("VaultSessionManager lifecycle", () => {
     expect(setItem).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
+
+  it("re-verifies Master Password locally against active encrypted envelope and fails closed when locked", async () => {
+    const storage = createMemoryVaultStorage();
+    const masterPassword = "Reprompt-Correct-Horse-Battery!";
+    const manager = new VaultSessionManager({
+      storage,
+      kdfParams: ARGON2ID_FAST_TEST_PROFILE,
+    });
+
+    await manager.initialize();
+    await expect(manager.verifyMasterPassword(masterPassword)).rejects.toThrow(/locked/i);
+
+    await manager.createVault(masterPassword, masterPassword, true);
+    await manager.addEntry({
+      title: "GitHub",
+      username: "alice",
+      password: "entry-password",
+      category: "Work",
+    });
+
+    expect(await manager.verifyMasterPassword("")).toBe(false);
+    expect(await manager.verifyMasterPassword("Wrong-Password!")).toBe(false);
+    expect(await manager.verifyMasterPassword(masterPassword)).toBe(true);
+
+    // Fails closed if locked.
+    manager.lock("manual");
+    await expect(manager.verifyMasterPassword(masterPassword)).rejects.toThrow(/locked/i);
+
+    // Fails closed if vault locks while Argon2id verification is in flight.
+    await manager.unlockVault(masterPassword);
+    const inFlight = manager.verifyMasterPassword(masterPassword);
+    manager.lock("manual");
+    await expect(inFlight).rejects.toThrow(/locked/i);
+
+    // Snapshot never leaks the master password.
+    expect(JSON.stringify(manager.getSnapshot())).not.toContain(masterPassword);
+    manager.dispose();
+  });
+
+  it("falls back to openVaultEnvelope (and zeroizes temp key) when verifyVaultMasterPassword is unavailable", async () => {
+    const storage = createMemoryVaultStorage();
+    const { cryptoOps, capturedKeys } = createSpyCryptoOps();
+    // Simulate a stale dev-server barrel cache where verifyVaultMasterPassword is missing.
+    delete cryptoOps.verifyVaultMasterPassword;
+
+    const masterPassword = "Fallback-Correct-Horse-Battery!";
+    const manager = new VaultSessionManager({
+      storage,
+      kdfParams: ARGON2ID_FAST_TEST_PROFILE,
+      cryptoOps,
+    });
+
+    await manager.initialize();
+    await manager.createVault(masterPassword, masterPassword, true);
+    await manager.addEntry({
+      title: "GitHub",
+      username: "alice",
+      password: "entry-password",
+      category: "Work",
+    });
+
+    // Wrong password returns false cleanly (not thrown).
+    expect(await manager.verifyMasterPassword("Wrong-Password!")).toBe(false);
+    // Correct password succeeds via openVaultEnvelope fallback and zeroizes temporary key.
+    expect(await manager.verifyMasterPassword(masterPassword)).toBe(true);
+    const fallbackTempKey = capturedKeys.at(-1)!;
+    expect(fallbackTempKey.every((b) => b === 0)).toBe(true);
+
+    manager.dispose();
+  });
 });

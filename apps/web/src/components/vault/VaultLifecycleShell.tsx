@@ -12,6 +12,12 @@ import {
   ShieldCheck,
   Upload,
 } from "lucide-react";
+import {
+  CryptoAuthenticationError,
+  openVaultEnvelope,
+  verifyVaultMasterPassword,
+  zeroize,
+} from "@vaultzero/crypto";
 import type {
   AuthSessionResponse,
   DeviceSessionSummary,
@@ -846,6 +852,72 @@ export function VaultLifecycleShell() {
           clipboardStatus={clipboardStatus}
           syncStatus={syncStatus}
           onOpenSync={() => setShowSyncDialog(true)}
+          onVerifyMasterPassword={async (candidatePassword) => {
+            const manager = managerRef.current;
+            if (!manager) {
+              throw new Error("Vault session is unavailable.");
+            }
+            if (typeof manager.verifyMasterPassword === "function") {
+              return manager.verifyMasterPassword(candidatePassword);
+            }
+            // Handle stale React Fast Refresh instances created before verifyMasterPassword existed.
+            if (candidatePassword.length === 0) {
+              return false;
+            }
+            if (manager.getSnapshot().status !== "unlocked") {
+              throw new Error("Vault is locked. Unlock your vault and try again.");
+            }
+            const record =
+              typeof manager.getEncryptedRecord === "function"
+                ? await manager.getEncryptedRecord()
+                : await createBrowserVaultStorage(window.vaultDesktop).readEncrypted();
+            if (!record) {
+              throw new Error(
+                "No encrypted vault record found. Please refresh the page and unlock again.",
+              );
+            }
+            const context = {
+              accountId: record.accountId,
+              vaultId: record.vaultId,
+              revision: record.revision,
+            };
+            let ok = false;
+            if (typeof verifyVaultMasterPassword === "function") {
+              ok = await verifyVaultMasterPassword(
+                record.envelope,
+                candidatePassword,
+                context,
+              );
+            } else {
+              let openedKey: Uint8Array<ArrayBuffer> | null = null;
+              try {
+                const opened = await openVaultEnvelope(
+                  record.envelope,
+                  candidatePassword,
+                  context,
+                );
+                openedKey = opened.vaultEncryptionKey;
+                ok = true;
+              } catch (error) {
+                if (error instanceof CryptoAuthenticationError) {
+                  ok = false;
+                } else {
+                  throw error;
+                }
+              } finally {
+                if (openedKey !== null) {
+                  zeroize(openedKey);
+                }
+              }
+            }
+            if (manager.getSnapshot().status !== "unlocked") {
+              throw new Error("Vault locked while verifying. Unlock your vault and try again.");
+            }
+            if (ok) {
+              manager.recordActivity();
+            }
+            return ok;
+          }}
           onAddEntry={async (input) => {
             const manager = managerRef.current;
             if (!manager) {
