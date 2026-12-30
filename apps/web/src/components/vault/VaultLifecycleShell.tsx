@@ -6,10 +6,7 @@ import {
   Cloud,
   Eye,
   EyeOff,
-  KeyRound,
   Lock,
-  Shield,
-  ShieldCheck,
   Upload,
 } from "lucide-react";
 import {
@@ -22,6 +19,7 @@ import type {
   AuthSessionResponse,
   DeviceSessionSummary,
 } from "@vaultzero/shared";
+import { VaultZeroLogo } from "@/components/brand/VaultZeroLogo";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import {
@@ -89,17 +87,11 @@ function BrandHeader({
   return (
     <>
       <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b bg-card/80 px-4 backdrop-blur-md sm:px-6">
-        <div className="flex items-center gap-2.5">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs">
-            <Shield className="size-4" aria-hidden="true" />
-          </div>
-          <div className="flex flex-col leading-none">
-            <span className="text-sm font-semibold tracking-tight">VaultZero</span>
-            <span className="text-[11px] text-muted-foreground">
-              Zero-Knowledge Vault
-            </span>
-          </div>
-        </div>
+        <VaultZeroLogo
+          size={32}
+          showWordmark
+          subtitle="Zero-Knowledge Vault"
+        />
 
         <div className="flex items-center gap-2.5">
           <SyncStatusBadge status={syncStatus} onClick={onOpenSync} />
@@ -999,9 +991,7 @@ export function VaultLifecycleShell() {
           {snapshot.status === "initializing" ? (
             <Card className="shadow-sm">
               <CardHeader className="items-center py-10 text-center">
-                <div className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-                  <Lock className="size-5 animate-pulse" aria-hidden="true" />
-                </div>
+                <VaultZeroLogo size={48} className="mb-2 animate-pulse" />
                 <CardTitle>Checking local vault…</CardTitle>
                 <CardDescription>
                   Preparing encrypted client workspace.
@@ -1011,9 +1001,7 @@ export function VaultLifecycleShell() {
           ) : snapshot.status === "needs_setup" ? (
             <Card className="border-border/80 shadow-lg shadow-black/[0.03] dark:shadow-black/30">
               <CardHeader className="gap-3 pb-4">
-                <div className="flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                  <ShieldCheck className="size-5" aria-hidden="true" />
-                </div>
+                <VaultZeroLogo size={44} />
                 <div className="flex flex-col gap-1.5">
                   <CardTitle className="text-xl tracking-tight">
                     Create Local Encrypted Vault
@@ -1158,9 +1146,7 @@ export function VaultLifecycleShell() {
           ) : snapshot.status === "locked" ? (
             <Card className="border-border/80 shadow-lg shadow-black/[0.03] dark:shadow-black/30">
               <CardHeader className="gap-3 pb-4">
-                <div className="flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                  <KeyRound className="size-5" aria-hidden="true" />
-                </div>
+                <VaultZeroLogo size={44} />
                 <div className="flex flex-col gap-1.5">
                   <CardTitle className="text-xl tracking-tight">
                     Unlock Vault

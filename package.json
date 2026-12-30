@@ -13,6 +13,7 @@
   },
   "scripts": {
     "build:packages": "npm run build -w @vaultzero/shared && npm run build -w @vaultzero/crypto",
+    "generate:icons": "node scripts/generate-icons.mjs",
     "dev": "npm run build:packages && concurrently --names api,web \"npm run dev -w @vaultzero/api\" \"npm run dev -w @vaultzero/web\"",
     "dev:api": "npm run build -w @vaultzero/shared && npm run dev -w @vaultzero/api",
     "dev:web": "npm run build:packages && npm run dev -w @vaultzero/web",
@@ -31,6 +32,8 @@
     "@playwright/test": "^1.66.1",
     "concurrently": "^10.1.0",
     "eslint": "^9.0.0",
+    "png-to-ico": "^3.0.2",
+    "sharp": "^0.35.6",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.79.0"
   }

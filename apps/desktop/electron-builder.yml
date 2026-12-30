@@ -1,5 +1,6 @@
 appId: com.vaultzero.desktop
 productName: VaultZero
+electronVersion: "45.8.2"
 copyright: Copyright © 2026 VaultZero
 asar: true
 
@@ -17,8 +18,14 @@ extraResources:
     to: web
     filter:
       - "**/*"
+  - from: build
+    to: build
+    filter:
+      - icon.ico
+      - icon.png
 
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -26,6 +33,9 @@ win:
   verifyUpdateCodeSignature: false
 
 nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

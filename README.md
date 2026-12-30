@@ -1,6 +1,12 @@
-# VaultZero
+<p align="center">
+  <img src="assets/vaultzero-logo.png" alt="VaultZero Logo" width="120" height="120" />
+</p>
 
-Privacy-first zero-knowledge password manager monorepo (**Step 0 — Foundation & Scaffolding**).
+<h1 align="center">VaultZero</h1>
+
+<p align="center">
+  Privacy-first zero-knowledge password manager monorepo (<strong>Step 0 — Foundation &amp; Scaffolding</strong>).
+</p>
 
 No vault features, authentication flows, or cryptographic implementations are included in this step.
 

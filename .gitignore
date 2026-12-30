@@ -33,3 +33,5 @@ Thumbs.db
 .vscode/
 !.vscode/extensions.json
 .idea/
+!apps/desktop/build/
+!apps/desktop/build/*

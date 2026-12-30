@@ -14,6 +14,7 @@ import type {
   AuthSessionResponse,
   DeviceSessionSummary,
 } from "@vaultzero/shared";
+import { VaultZeroLogo } from "@/components/brand/VaultZeroLogo";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -228,27 +229,23 @@ export function SyncDialog({
       >
         <CardHeader>
           <div className="flex items-start justify-between gap-3">
-            <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <CardTitle id="sync-dialog-title" className="flex items-center gap-2">
-                  {syncStatus.state === "error" ? (
-                    <AlertCircle className="size-4 text-destructive" aria-hidden="true" />
-                  ) : syncStatus.state === "synced" ? (
-                    <Cloud className="size-4 text-success" aria-hidden="true" />
-                  ) : (
-                    <CloudOff className="size-4 text-muted-foreground" aria-hidden="true" />
-                  )}
-                  Zero-Knowledge Sync
-                </CardTitle>
-                <SyncStatusBadge status={syncStatus} />
+            <div className="flex items-start gap-3">
+              <VaultZeroLogo size={36} className="mt-0.5" />
+              <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle id="sync-dialog-title">
+                    Zero-Knowledge Sync
+                  </CardTitle>
+                  <SyncStatusBadge status={syncStatus} />
+                </div>
+                <CardDescription>
+                  Only your HKDF-derived Auth Key and encrypted vault blob leave this
+                  device. Your local vault continues working offline.
+                </CardDescription>
+                <p className="font-mono text-[11px] text-muted-foreground">
+                  API: {apiBaseUrl}
+                </p>
               </div>
-              <CardDescription>
-                Only your HKDF-derived Auth Key and encrypted vault blob leave this
-                device. Your local vault continues working offline.
-              </CardDescription>
-              <p className="font-mono text-[11px] text-muted-foreground">
-                API: {apiBaseUrl}
-              </p>
             </div>
             <Button
               type="button"

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -108,6 +109,14 @@ async function loadPackagedScriptHashes(webRoot: string): Promise<string[]> {
   }
 }
 
+function resolveWindowIconPath(): string | undefined {
+  const iconFile = process.platform === "win32" ? "icon.ico" : "icon.png";
+  const candidate = app.isPackaged
+    ? path.join(process.resourcesPath, "build", iconFile)
+    : path.resolve(__dirname, "../../build", iconFile);
+  return existsSync(candidate) ? candidate : undefined;
+}
+
 async function createMainWindow(): Promise<{ window: BrowserWindow; allowedOrigin: string }> {
   const config = loadDesktopConfig(app.isPackaged);
   const vaultStorage = createLocalVaultStorage(app.getPath("userData"));
@@ -129,6 +138,7 @@ async function createMainWindow(): Promise<{ window: BrowserWindow; allowedOrigi
   });
   registerIpcHandlers(config.allowedOrigin, vaultStorage, () => mainWindow);
 
+  const windowIconPath = resolveWindowIconPath();
   const window = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -136,6 +146,7 @@ async function createMainWindow(): Promise<{ window: BrowserWindow; allowedOrigi
     minHeight: 640,
     show: false,
     title: "VaultZero",
+    ...(windowIconPath ? { icon: windowIconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,

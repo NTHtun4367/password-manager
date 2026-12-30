@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Loader2, ShieldAlert } from "lucide-react";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { VaultZeroLogo } from "@/components/brand/VaultZeroLogo";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -131,9 +132,7 @@ function MasterPasswordPromptForm({
       <DialogContent className="max-w-md" preventClose={verifying}>
         <DialogHeader>
           <div className="flex items-center gap-2.5">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <ShieldAlert className="size-4" aria-hidden="true" />
-            </div>
+            <VaultZeroLogo size={36} />
             <DialogTitle>{title}</DialogTitle>
           </div>
           <DialogDescription>{actionDescription}</DialogDescription>

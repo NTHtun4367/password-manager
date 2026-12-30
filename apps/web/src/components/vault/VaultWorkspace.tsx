@@ -16,7 +16,6 @@ import {
   Pencil,
   Plus,
   Search,
-  Shield,
   ShieldCheck,
   Star,
   Tag,
@@ -28,6 +27,7 @@ import type {
   EncryptedBackup,
   VaultEntry,
 } from "@vaultzero/shared";
+import { VaultZeroLogo } from "@/components/brand/VaultZeroLogo";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -329,18 +329,8 @@ export function VaultWorkspace({
     <div className="flex min-h-screen bg-background text-foreground">
       {/* Left SaaS Navigation Sidebar */}
       <aside className="hidden w-60 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground lg:flex">
-        <div className="flex h-16 items-center gap-2.5 border-b px-5">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs">
-            <Shield className="size-4" aria-hidden="true" />
-          </div>
-          <div className="flex flex-col leading-none">
-            <span className="text-sm font-semibold tracking-tight text-foreground">
-              VaultZero
-            </span>
-            <span className="text-[11px] text-muted-foreground">
-              Zero-Knowledge
-            </span>
-          </div>
+        <div className="flex h-16 items-center border-b px-5">
+          <VaultZeroLogo size={32} showWordmark subtitle="Zero-Knowledge" />
         </div>
 
         <nav className="flex flex-1 flex-col gap-6 overflow-y-auto px-3 py-4">
@@ -459,9 +449,7 @@ export function VaultWorkspace({
         {/* Top SaaS Command Header */}
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b bg-card/85 px-4 backdrop-blur-md sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground lg:hidden">
-              <Shield className="size-4" aria-hidden="true" />
-            </div>
+            <VaultZeroLogo size={32} className="lg:hidden" />
             <div className="flex items-center gap-2">
               <h2 className="truncate text-base font-semibold tracking-tight sm:text-lg">
                 Your Vault
@@ -928,9 +916,7 @@ export function VaultWorkspace({
               </div>
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-                <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-                  <Shield className="size-8" aria-hidden="true" />
-                </div>
+                <VaultZeroLogo size={64} />
                 <div className="max-w-sm space-y-1">
                   <p className="text-base font-semibold text-foreground">
                     {entries.length === 0
