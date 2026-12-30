@@ -1,7 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { Eye, EyeOff, Sparkles, X } from "lucide-react";
+import {
+  Briefcase,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Landmark,
+  Sparkles,
+  Tag,
+  User,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -12,6 +22,14 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
   DEFAULT_CATEGORY,
@@ -23,6 +41,47 @@ import {
 import { PasswordGeneratorPanel } from "./PasswordGeneratorPanel";
 
 const CUSTOM_CATEGORY_OPTION = "__custom__";
+
+const CATEGORY_META: Record<
+  string,
+  { dotClass: string; iconClass: string; Icon: typeof KeyRound }
+> = {
+  logins: {
+    dotClass: "bg-sky-400",
+    iconClass: "text-sky-600 dark:text-sky-400",
+    Icon: KeyRound,
+  },
+  finance: {
+    dotClass: "bg-emerald-400",
+    iconClass: "text-emerald-600 dark:text-emerald-400",
+    Icon: Landmark,
+  },
+  work: {
+    dotClass: "bg-indigo-400",
+    iconClass: "text-indigo-600 dark:text-indigo-400",
+    Icon: Briefcase,
+  },
+  personal: {
+    dotClass: "bg-amber-400",
+    iconClass: "text-amber-600 dark:text-amber-400",
+    Icon: User,
+  },
+};
+
+function CategoryOptionLabel({ category }: { category: string }) {
+  const meta = CATEGORY_META[category.toLowerCase()];
+  const Icon = meta?.Icon ?? Tag;
+  const dotClass = meta?.dotClass ?? "bg-slate-400";
+  const iconClass = meta?.iconClass ?? "text-slate-500 dark:text-muted-foreground";
+
+  return (
+    <span className="flex items-center gap-2">
+      <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+      <Icon className={`size-3.5 shrink-0 ${iconClass}`} aria-hidden="true" />
+      <span>{category}</span>
+    </span>
+  );
+}
 
 export interface EntryFormDialogProps {
   existingEntry?: LoginVaultEntry | undefined;
@@ -102,7 +161,7 @@ export function EntryFormDialog({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm dark:bg-black/65"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !e.defaultPrevented) {
           onCancel();
         }
       }}
@@ -150,20 +209,26 @@ export function EntryFormDialog({
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="entry-category">Category</Label>
-                <select
-                  id="entry-category"
+                <Select
                   value={categorySelect}
-                  onChange={(e) => setCategorySelect(e.target.value)}
+                  onValueChange={setCategorySelect}
                   disabled={isBusy}
-                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  {PRESET_CATEGORIES.map((category) => (
-                    <option key={category} value={category}>
-                      {category}
-                    </option>
-                  ))}
-                  <option value={CUSTOM_CATEGORY_OPTION}>Custom…</option>
-                </select>
+                  <SelectTrigger id="entry-category" aria-label="Category">
+                    <SelectValue placeholder="Select a category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PRESET_CATEGORIES.map((category) => (
+                      <SelectItem key={category} value={category}>
+                        <CategoryOptionLabel category={category} />
+                      </SelectItem>
+                    ))}
+                    <SelectSeparator />
+                    <SelectItem value={CUSTOM_CATEGORY_OPTION}>
+                      <CategoryOptionLabel category="Custom…" />
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               {categorySelect === CUSTOM_CATEGORY_OPTION ? (

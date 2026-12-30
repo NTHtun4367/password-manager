@@ -14,6 +14,22 @@ afterEach(() => {
   cleanup();
 });
 
+// Radix Select relies on DOM pointer-capture and scrollIntoView APIs absent in jsdom.
+if (typeof Element !== "undefined") {
+  if (!Element.prototype.hasPointerCapture) {
+    Element.prototype.hasPointerCapture = () => false;
+  }
+  if (!Element.prototype.setPointerCapture) {
+    Element.prototype.setPointerCapture = () => undefined;
+  }
+  if (!Element.prototype.releasePointerCapture) {
+    Element.prototype.releasePointerCapture = () => undefined;
+  }
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => undefined;
+  }
+}
+
 const seedEntries: VaultEntry[] = [
   {
     id: "550e8400-e29b-41d4-a716-446655440000",
@@ -223,9 +239,10 @@ describe("VaultWorkspace component", () => {
     fireEvent.change(screen.getByLabelText("Website URL"), {
       target: { value: "https://mail.example.com" },
     });
-    fireEvent.change(screen.getByLabelText("Category"), {
-      target: { value: "Personal" },
-    });
+    const categoryTrigger = screen.getByRole("combobox", { name: "Category" });
+    fireEvent.keyDown(categoryTrigger, { key: "Enter" });
+    const personalOption = await screen.findByRole("option", { name: "Personal" });
+    fireEvent.click(personalOption);
 
     fireEvent.click(screen.getByRole("button", { name: "Generate" }));
     const generated = screen.getByTestId("generated-password").textContent ?? "";

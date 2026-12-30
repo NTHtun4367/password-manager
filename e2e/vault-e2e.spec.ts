@@ -23,7 +23,8 @@ test("full zero-knowledge vault E2E lifecycle", async ({ page, browser }) => {
   // 2. Add credential using the CSPRNG password generator.
   await page.getByRole("button", { name: "New entry" }).click();
   await page.getByLabel("Title").fill("GitHub Work");
-  await page.getByLabel("Category", { exact: true }).selectOption("Work");
+  await page.getByRole("combobox", { name: "Category" }).click();
+  await page.getByRole("option", { name: "Work" }).click();
   await page.getByLabel("Username / Email").fill("alice@corp.example.com");
   await page.getByLabel("Website URL").fill("https://github.com/login");
   await page.getByLabel("Notes").fill("Primary engineering login");
@@ -65,7 +66,8 @@ test("full zero-knowledge vault E2E lifecycle", async ({ page, browser }) => {
   // 4. Add a second credential, search, and delete the second credential.
   await page.getByRole("button", { name: "New entry" }).click();
   await page.getByLabel("Title").fill("Temp Service");
-  await page.getByLabel("Category", { exact: true }).selectOption("Personal");
+  await page.getByRole("combobox", { name: "Category" }).click();
+  await page.getByRole("option", { name: "Personal" }).click();
   await page.getByLabel("Username / Email").fill("temp@example.com");
   await page.getByLabel("Password", { exact: true }).fill("TempPassword!234");
   await page.getByRole("button", { name: "Save entry" }).click();
