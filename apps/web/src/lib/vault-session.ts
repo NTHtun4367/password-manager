@@ -3,6 +3,7 @@ import {
   CryptoAuthenticationError,
   CryptoUnsupportedVersionError,
   CryptoValidationError,
+  KdfDowngradeError,
   createVaultEnvelope,
   decryptBackup,
   encryptBackup,
@@ -28,6 +29,7 @@ import {
   type SystemLockReason,
   type VaultEntry,
   type VaultPayload,
+  type VerifiedSyncRevision,
 } from "@vaultzero/shared";
 import { mergeVaultEntries, parseAndValidateBackupJson } from "./backup";
 import {
@@ -149,6 +151,7 @@ export class VaultSessionManager {
   #vaultId: string | null = null;
   #decryptedPayload: VaultPayload | null = null;
   #revision: number | null = null;
+  #verifiedSyncRevisions = new Map<string, number>();
   #mutationSeq = 0;
   #snapshot: VaultSessionSnapshot;
 
@@ -231,6 +234,42 @@ export class VaultSessionManager {
     this.#decryptedPayload = null;
   }
 
+  #loadVerifiedSyncRevisions(record: LocalVaultRecord | null): void {
+    if (!record?.verifiedSyncRevisions) {
+      return;
+    }
+    for (const entry of record.verifiedSyncRevisions) {
+      const prev = this.#verifiedSyncRevisions.get(entry.accountId) ?? 0;
+      if (entry.revision > prev) {
+        this.#verifiedSyncRevisions.set(entry.accountId, entry.revision);
+      }
+    }
+  }
+
+  #recordVerifiedSyncRevision(accountId: string, revision: number): void {
+    if (!accountId || !Number.isInteger(revision) || revision < 0) {
+      return;
+    }
+    const prev = this.#verifiedSyncRevisions.get(accountId) ?? 0;
+    if (revision > prev) {
+      this.#verifiedSyncRevisions.set(accountId, revision);
+    }
+  }
+
+  #exportVerifiedSyncRevisions(): VerifiedSyncRevision[] | undefined {
+    if (this.#verifiedSyncRevisions.size === 0) {
+      return undefined;
+    }
+    return Array.from(this.#verifiedSyncRevisions.entries())
+      .map(([accountId, revision]) => ({ accountId, revision }))
+      .sort((a, b) => b.revision - a.revision)
+      .slice(0, 32);
+  }
+
+  getVerifiedSyncRevision(accountId: string): number {
+    return this.#verifiedSyncRevisions.get(accountId) ?? 0;
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => {
@@ -248,6 +287,10 @@ export class VaultSessionManager {
     try {
       const exists = await this.#storage.exists();
       this.#vaultExists = exists;
+      if (exists) {
+        const record = await this.#storage.readEncrypted();
+        this.#loadVerifiedSyncRevisions(record);
+      }
       this.#status = exists ? "locked" : "needs_setup";
     } catch {
       this.#status = "error";
@@ -370,6 +413,7 @@ export class VaultSessionManager {
         this.#error = "No encrypted vault was found on this device.";
         return false;
       }
+      this.#loadVerifiedSyncRevisions(record);
 
       const opened = await this.#cryptoOps.openVaultEnvelope(
         record.envelope,
@@ -404,9 +448,11 @@ export class VaultSessionManager {
       this.#wipeSecrets();
       this.#status = "locked";
       this.#error =
-        error instanceof CryptoAuthenticationError
-          ? GENERIC_UNLOCK_ERROR
-          : GENERIC_UNLOCK_ERROR;
+        error instanceof KdfDowngradeError
+          ? error.message
+          : error instanceof CryptoAuthenticationError
+            ? GENERIC_UNLOCK_ERROR
+            : GENERIC_UNLOCK_ERROR;
       return false;
     } finally {
       this.#isBusy = false;
@@ -463,6 +509,7 @@ export class VaultSessionManager {
         context,
       );
 
+      const verifiedSyncRevisions = this.#exportVerifiedSyncRevisions();
       const record: LocalVaultRecord = {
         format: LOCAL_VAULT_FORMAT,
         version: CRYPTO_VERSION,
@@ -471,6 +518,7 @@ export class VaultSessionManager {
         revision: nextRevision,
         updatedAt: new Date().toISOString(),
         envelope,
+        ...(verifiedSyncRevisions ? { verifiedSyncRevisions } : {}),
       };
 
       await this.#storage.writeEncrypted(record);
@@ -687,6 +735,7 @@ export class VaultSessionManager {
       );
       createdKey = created.vaultEncryptionKey;
 
+      const verifiedSyncRevisions = this.#exportVerifiedSyncRevisions();
       const record: LocalVaultRecord = {
         format: LOCAL_VAULT_FORMAT,
         version: CRYPTO_VERSION,
@@ -695,6 +744,7 @@ export class VaultSessionManager {
         revision: nextRevision,
         updatedAt: new Date().toISOString(),
         envelope: created.envelope,
+        ...(verifiedSyncRevisions ? { verifiedSyncRevisions } : {}),
       };
 
       await this.#storage.writeEncrypted(record);
@@ -895,12 +945,18 @@ export class VaultSessionManager {
     }
 
     const validated = localVaultRecordSchema.parse(record);
-    await this.#storage.writeEncrypted(validated);
+    this.#recordVerifiedSyncRevision(validated.accountId, validated.revision);
+    const verifiedSyncRevisions = this.#exportVerifiedSyncRevisions();
+    const recordToPersist: LocalVaultRecord = {
+      ...validated,
+      ...(verifiedSyncRevisions ? { verifiedSyncRevisions } : {}),
+    };
+    await this.#storage.writeEncrypted(recordToPersist);
 
     if (this.#status === "unlocked" && this.#mutationSeq === expectedMutationSeq) {
-      this.#accountId = validated.accountId;
-      this.#vaultId = validated.vaultId;
-      this.#revision = validated.revision;
+      this.#accountId = recordToPersist.accountId;
+      this.#vaultId = recordToPersist.vaultId;
+      this.#revision = recordToPersist.revision;
       this.#vaultExists = true;
       this.#emit();
       return true;
@@ -911,7 +967,8 @@ export class VaultSessionManager {
 
   /**
    * Persists a pulled remote encrypted envelope locally only after verifying
-   * decryption and AAD binding against the supplied master password.
+   * monotonic server revision (rollback defense), KDF minimum floor, and
+   * AES-256-GCM decryption + AAD binding against the supplied master password.
    */
   async applyRemoteVault(
     remote: {
@@ -925,6 +982,14 @@ export class VaultSessionManager {
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     if (this.#isBusy) {
       return { ok: false, error: "Another vault operation is in progress." };
+    }
+
+    const prevVerified = this.getVerifiedSyncRevision(remote.accountId);
+    if (remote.revision < prevVerified) {
+      const rollbackMessage = `Potential vault rollback detected: server returned revision ${remote.revision}, which is lower than the last verified revision ${prevVerified}.`;
+      this.#error = rollbackMessage;
+      this.#emit();
+      return { ok: false, error: rollbackMessage };
     }
 
     this.#isBusy = true;
@@ -944,6 +1009,8 @@ export class VaultSessionManager {
       );
       openedKey = opened.vaultEncryptionKey;
 
+      this.#recordVerifiedSyncRevision(remote.accountId, remote.revision);
+      const verifiedSyncRevisions = this.#exportVerifiedSyncRevisions();
       const record: LocalVaultRecord = {
         format: LOCAL_VAULT_FORMAT,
         version: CRYPTO_VERSION,
@@ -952,6 +1019,7 @@ export class VaultSessionManager {
         revision: remote.revision,
         updatedAt: remote.updatedAt,
         envelope: remote.envelope,
+        ...(verifiedSyncRevisions ? { verifiedSyncRevisions } : {}),
       };
       await this.#storage.writeEncrypted(record);
 
@@ -970,9 +1038,12 @@ export class VaultSessionManager {
       this.#status = "unlocked";
       this.#scheduleInactivityTimer();
       return { ok: true };
-    } catch {
+    } catch (error) {
       if (openedKey !== null) {
         zeroize(openedKey);
+      }
+      if (error instanceof KdfDowngradeError) {
+        return { ok: false, error: error.message };
       }
       return {
         ok: false,

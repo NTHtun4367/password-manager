@@ -1,5 +1,8 @@
 import {
   ARGON2ID_PRODUCTION_PROFILE,
+  KdfDowngradeError,
+  assertArgon2idMinimumFloor,
+  assertEnvelopeMeetsKdfFloor,
   decodeBase64Url,
   deriveVaultKeysAsync,
   encodeBase64Url,
@@ -26,7 +29,18 @@ export type SyncResult<T> =
   | { status: "offline"; message: string }
   | { status: "unauthorized"; message: string }
   | { status: "conflict"; currentRevision: number; message: string }
+  | {
+      status: "rollback";
+      currentRevision: number;
+      expectedMinRevision: number;
+      message: string;
+    }
   | { status: "error"; message: string };
+
+export interface PullVaultOptions {
+  accountId?: string;
+  minRevision?: number;
+}
 
 export interface SyncClientOptions {
   baseUrl?: string;
@@ -92,6 +106,7 @@ export class ZeroKnowledgeSyncClient {
   readonly #baseUrl: string;
   readonly #fetch: typeof fetch;
   readonly #kdfParams: Argon2idParams;
+  readonly #highestVerifiedRevisions = new Map<string, number>();
 
   constructor(options: SyncClientOptions = {}) {
     this.#baseUrl = resolveApiBaseUrl(options.baseUrl);
@@ -101,6 +116,20 @@ export class ZeroKnowledgeSyncClient {
 
   get baseUrl(): string {
     return this.#baseUrl;
+  }
+
+  getHighestVerifiedRevision(accountId: string): number {
+    return this.#highestVerifiedRevisions.get(accountId) ?? 0;
+  }
+
+  recordVerifiedRevision(accountId: string, revision: number): void {
+    if (!accountId || !Number.isInteger(revision) || revision < 0) {
+      return;
+    }
+    const prev = this.#highestVerifiedRevisions.get(accountId) ?? 0;
+    if (revision > prev) {
+      this.#highestVerifiedRevisions.set(accountId, revision);
+    }
   }
 
   async #requestJson(
@@ -233,6 +262,26 @@ export class ZeroKnowledgeSyncClient {
       return preloginRes.result;
     }
 
+    try {
+      if (
+        typeof preloginRes.data === "object" &&
+        preloginRes.data !== null
+      ) {
+        const raw = preloginRes.data as Record<string, unknown>;
+        assertEnvelopeMeetsKdfFloor({
+          kdf: raw["kdf"],
+          kdfParams: raw["kdfParams"],
+          salt: raw["kdfSalt"],
+        });
+        assertArgon2idMinimumFloor(raw["kdfParams"]);
+      }
+    } catch (error) {
+      if (error instanceof KdfDowngradeError) {
+        return { status: "error", message: error.message };
+      }
+      throw error;
+    }
+
     const prelogin = preloginResponseSchema.safeParse(preloginRes.data);
     if (!prelogin.success) {
       return { status: "error", message: "Invalid prelogin response from server." };
@@ -272,7 +321,42 @@ export class ZeroKnowledgeSyncClient {
     return { status: "ok", data: parsed.data };
   }
 
-  async pullVault(accessToken: string): Promise<SyncResult<GetVaultResponse>> {
+  /**
+   * Mints a fresh short-lived in-memory access token using the rotating
+   * HttpOnly, SameSite=Strict refresh cookie (never stored in localStorage).
+   */
+  async refreshSession(): Promise<SyncResult<AuthSessionResponse>> {
+    const res = await this.#requestJson("/auth/refresh", {
+      method: "POST",
+    });
+    if (!res.ok) {
+      return res.result;
+    }
+
+    const parsed = authSessionResponseSchema.safeParse(res.data);
+    if (!parsed.success) {
+      return { status: "error", message: "Invalid session refresh response from server." };
+    }
+    return { status: "ok", data: parsed.data };
+  }
+
+  /**
+   * Revokes the current device session on the server and clears the HttpOnly cookie.
+   */
+  async logout(): Promise<SyncResult<null>> {
+    const res = await this.#requestJson("/auth/logout", {
+      method: "POST",
+    });
+    if (!res.ok) {
+      return res.result;
+    }
+    return { status: "ok", data: null };
+  }
+
+  async pullVault(
+    accessToken: string,
+    options: PullVaultOptions = {},
+  ): Promise<SyncResult<GetVaultResponse>> {
     const res = await this.#requestJson("/vault", {
       method: "GET",
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -281,10 +365,40 @@ export class ZeroKnowledgeSyncClient {
       return res.result;
     }
 
+    if (
+      typeof res.data === "object" &&
+      res.data !== null &&
+      "envelope" in res.data &&
+      (res.data as { envelope: unknown }).envelope !== null
+    ) {
+      try {
+        assertEnvelopeMeetsKdfFloor((res.data as { envelope: unknown }).envelope);
+      } catch (error) {
+        if (error instanceof KdfDowngradeError) {
+          return { status: "error", message: error.message };
+        }
+        throw error;
+      }
+    }
+
     const parsed = getVaultResponseSchema.safeParse(res.data);
     if (!parsed.success) {
       return { status: "error", message: "Invalid encrypted vault response from server." };
     }
+
+    const trackedMin = options.accountId
+      ? (this.#highestVerifiedRevisions.get(options.accountId) ?? 0)
+      : 0;
+    const expectedMinRevision = Math.max(trackedMin, options.minRevision ?? 0);
+    if (parsed.data.revision < expectedMinRevision) {
+      return {
+        status: "rollback",
+        currentRevision: parsed.data.revision,
+        expectedMinRevision,
+        message: `Potential vault rollback detected: server returned revision ${parsed.data.revision}, which is lower than the last verified revision ${expectedMinRevision}.`,
+      };
+    }
+
     return { status: "ok", data: parsed.data };
   }
 

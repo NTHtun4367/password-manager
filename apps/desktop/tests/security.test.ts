@@ -7,6 +7,7 @@ import {
   extractInlineScriptHashes,
   hardenWebContents,
   isAllowedOrigin,
+  isBlockedDevToolsShortcut,
   isSafeExternalUrl,
   resolveStaticAssetPath,
 } from "../src/main/security.js";
@@ -154,5 +155,81 @@ describe("Electron security hardening", () => {
         delete process.env["DESKTOP_WEB_URL"];
       }
     }
+  });
+
+  it("blocks DevTools shortcuts, context menus, and DevTools opening in packaged builds", () => {
+    expect(isBlockedDevToolsShortcut({ key: "F12" })).toBe(true);
+    expect(isBlockedDevToolsShortcut({ key: "f12" })).toBe(true);
+    expect(isBlockedDevToolsShortcut({ key: "I", control: true, shift: true })).toBe(true);
+    expect(isBlockedDevToolsShortcut({ key: "j", control: true, shift: true })).toBe(true);
+    expect(isBlockedDevToolsShortcut({ key: "c", control: true, shift: true })).toBe(true);
+    expect(isBlockedDevToolsShortcut({ key: "i", meta: true, alt: true })).toBe(true);
+    expect(isBlockedDevToolsShortcut({ key: "c", control: true, shift: false })).toBe(false);
+    expect(isBlockedDevToolsShortcut({ key: "r", control: true })).toBe(false);
+
+    // Development mode does not lock down DevTools shortcuts or context menu.
+    const devHandlers = new Map<string, (...args: unknown[]) => void>();
+    hardenWebContents(
+      {
+        setWindowOpenHandler: () => undefined,
+        on: (event: string, fn: (...args: unknown[]) => void) => {
+          devHandlers.set(event, fn);
+        },
+        closeDevTools: vi.fn(),
+      } as never,
+      "http://127.0.0.1:3000",
+      undefined,
+      { isPackaged: false },
+    );
+    expect(devHandlers.has("before-input-event")).toBe(false);
+    expect(devHandlers.has("context-menu")).toBe(false);
+
+    // Packaged production mode blocks DevTools shortcuts, context menus, and devtools-opened.
+    const prodHandlers = new Map<string, (...args: unknown[]) => void>();
+    const closeDevTools = vi.fn();
+    hardenWebContents(
+      {
+        setWindowOpenHandler: () => undefined,
+        on: (event: string, fn: (...args: unknown[]) => void) => {
+          prodHandlers.set(event, fn);
+        },
+        closeDevTools,
+      } as never,
+      PACKAGED_APP_ORIGIN,
+      undefined,
+      { isPackaged: true },
+    );
+
+    const preventF12 = vi.fn();
+    prodHandlers.get("before-input-event")?.({ preventDefault: preventF12 }, { key: "F12" });
+    expect(preventF12).toHaveBeenCalledTimes(1);
+
+    const preventCtrlShiftI = vi.fn();
+    prodHandlers.get("before-input-event")?.(
+      { preventDefault: preventCtrlShiftI },
+      { key: "I", control: true, shift: true },
+    );
+    expect(preventCtrlShiftI).toHaveBeenCalledTimes(1);
+
+    const preventCmdOptI = vi.fn();
+    prodHandlers.get("before-input-event")?.(
+      { preventDefault: preventCmdOptI },
+      { key: "i", meta: true, alt: true },
+    );
+    expect(preventCmdOptI).toHaveBeenCalledTimes(1);
+
+    const preventCopy = vi.fn();
+    prodHandlers.get("before-input-event")?.(
+      { preventDefault: preventCopy },
+      { key: "c", control: true },
+    );
+    expect(preventCopy).not.toHaveBeenCalled();
+
+    const preventContext = vi.fn();
+    prodHandlers.get("context-menu")?.({ preventDefault: preventContext });
+    expect(preventContext).toHaveBeenCalledTimes(1);
+
+    prodHandlers.get("devtools-opened")?.();
+    expect(closeDevTools).toHaveBeenCalledTimes(1);
   });
 });

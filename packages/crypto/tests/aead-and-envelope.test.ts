@@ -278,6 +278,11 @@ describe("AES-256-GCM test vectors, roundtrips, tampering, and nonce uniqueness"
     const aadA = buildVaultAad(header, { accountId: "ab", vaultId: "c", revision: 1 });
     const aadB = buildVaultAad(header, { accountId: "a", vaultId: "bc", revision: 1 });
     expect(bytesToHex(aadA)).not.toBe(bytesToHex(aadB));
+
+    // Prevent silent uint32 wraparound of revision (which would enable replay).
+    expect(() =>
+      buildVaultAad(header, { accountId: "ab", vaultId: "c", revision: 0x1_0000_0001 }),
+    ).toThrow(CryptoValidationError);
   });
 
   it("generates unique 96-bit nonces across repeated encryptions", async () => {

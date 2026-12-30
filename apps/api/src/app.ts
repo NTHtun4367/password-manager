@@ -20,6 +20,15 @@ export function createApp(env: AppEnv): Express {
   app.use(
     helmet({
       crossOriginResourcePolicy: { policy: "cross-origin" },
+      hsts:
+        env.nodeEnv === "production"
+          ? {
+              maxAge: 31_536_000,
+              includeSubDomains: true,
+              preload: true,
+            }
+          : false,
+      referrerPolicy: { policy: "no-referrer" },
     }),
   );
   app.use(
@@ -62,8 +71,16 @@ export function createApp(env: AppEnv): Express {
         legacyHeaders: false,
       });
 
+  const noStoreHeaders: express.RequestHandler = (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    next();
+  };
+
   app.use(
     `${API_PREFIX}/auth`,
+    noStoreHeaders,
     authRateLimiter,
     express.json({ limit: "64kb", strict: true }),
     rejectUnsafeMongoKeys,
@@ -72,6 +89,7 @@ export function createApp(env: AppEnv): Express {
 
   app.use(
     `${API_PREFIX}/vault`,
+    noStoreHeaders,
     express.json({ limit: "20mb", strict: true }),
     rejectUnsafeMongoKeys,
     createVaultRouter(env),
@@ -79,6 +97,7 @@ export function createApp(env: AppEnv): Express {
 
   app.use(
     `${API_PREFIX}/sessions`,
+    noStoreHeaders,
     express.json({ limit: "64kb", strict: true }),
     rejectUnsafeMongoKeys,
     createSessionsRouter(env),

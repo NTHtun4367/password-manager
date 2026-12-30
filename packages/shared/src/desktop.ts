@@ -40,6 +40,13 @@ export const LOCAL_VAULT_FORMAT = "vaultzero-local-vault" as const;
 export const systemLockReasonSchema = z.enum(["suspend", "lock-screen"]);
 export type SystemLockReason = z.infer<typeof systemLockReasonSchema>;
 
+export const verifiedSyncRevisionSchema = z.strictObject({
+  accountId: z.string().min(1).max(128),
+  revision: z.number().int().min(0).max(0xffff_ffff),
+});
+
+export type VerifiedSyncRevision = z.infer<typeof verifiedSyncRevisionSchema>;
+
 /**
  * Strictly validated container persisted locally in Electron app.getPath("userData").
  * Contains ONLY the encrypted envelope and non-secret AAD context metadata.
@@ -53,6 +60,12 @@ export const localVaultRecordSchema = z.strictObject({
   revision: z.number().int().min(1).max(0xffff_ffff),
   updatedAt: z.iso.datetime({ offset: false }),
   envelope: encryptedVaultEnvelopeSchema,
+  /**
+   * Highest server-verified revision observed per accountId. Stored separately
+   * from local `revision` so offline local edits never trigger false rollback
+   * alerts while server rollbacks (even to revision 0) are caught across restarts.
+   */
+  verifiedSyncRevisions: z.array(verifiedSyncRevisionSchema).max(32).optional(),
 });
 
 export type LocalVaultRecord = z.infer<typeof localVaultRecordSchema>;

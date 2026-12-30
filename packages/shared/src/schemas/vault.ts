@@ -22,6 +22,7 @@ export const ARGON2ID_LIMITS = {
   maxIterations: 16,
   minParallelism: 1,
   maxParallelism: 16,
+  minSaltBytes: 16, // Minimum salt entropy floor (generated salts are 32 bytes)
 } as const;
 
 export const CRYPTO_BYTE_LENGTHS = {

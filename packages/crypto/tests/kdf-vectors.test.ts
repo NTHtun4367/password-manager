@@ -6,7 +6,10 @@ import {
   ARGON2ID_FAST_TEST_PROFILE,
   ARGON2ID_PRODUCTION_PROFILE,
   CryptoValidationError,
+  KdfDowngradeError,
   constantTimeEqual,
+  decryptBackup,
+  decryptVaultEnvelope,
   deriveBackupKey,
   deriveBackupKeyFromMasterKey,
   deriveMasterKey,
@@ -14,6 +17,10 @@ import {
   deriveSubkeysFromMasterKey,
   deriveVaultKeys,
   deriveVaultKeysAsync,
+  encodeBase64Url,
+  encryptBackup,
+  encryptVaultEnvelope,
+  openVaultEnvelope,
   randomBytes,
   zeroizeAll,
 } from "../src/index.js";
@@ -127,7 +134,7 @@ describe("Argon2id & HKDF cryptographic test vectors and key separation", () => 
         iterations: 3,
         parallelism: 1,
       }),
-    ).toThrow(CryptoValidationError);
+    ).toThrow(KdfDowngradeError);
 
     expect(() =>
       deriveMasterKey("pw", validSalt, {
@@ -135,7 +142,19 @@ describe("Argon2id & HKDF cryptographic test vectors and key separation", () => 
         iterations: 1,
         parallelism: 1,
       }),
-    ).toThrow(CryptoValidationError);
+    ).toThrow(KdfDowngradeError);
+
+    expect(() =>
+      deriveMasterKey("pw", validSalt, {
+        memoryKiB: 65_536,
+        iterations: 2,
+        parallelism: 0,
+      }),
+    ).toThrow(KdfDowngradeError);
+
+    expect(() =>
+      deriveMasterKey("pw", randomBytes(12), ARGON2ID_FAST_TEST_PROFILE),
+    ).toThrow(KdfDowngradeError);
 
     expect(() =>
       deriveMasterKey("pw", validSalt, {
@@ -148,5 +167,99 @@ describe("Argon2id & HKDF cryptographic test vectors and key separation", () => 
     expect(() =>
       deriveMasterKey("pw", randomBytes(16), ARGON2ID_FAST_TEST_PROFILE),
     ).toThrow(CryptoValidationError);
+  });
+
+  it("rejects downgraded remote envelopes and backups with KdfDowngradeError while isolating test-only override", async () => {
+    const validSalt = randomBytes(32);
+    // Test-only override works outside production for direct derivation helpers.
+    const lowCostKey = deriveMasterKey(
+      "pw",
+      validSalt,
+      { memoryKiB: 32, iterations: 1, parallelism: 1 },
+      { allowUnsafeLowCostForTesting: true },
+    );
+    expect(lowCostKey.byteLength).toBe(32);
+    zeroizeAll(lowCostKey);
+
+    // Override is strictly rejected when NODE_ENV === "production".
+    const prevEnv = process.env["NODE_ENV"];
+    process.env["NODE_ENV"] = "production";
+    try {
+      expect(() =>
+        deriveMasterKey(
+          "pw",
+          validSalt,
+          { memoryKiB: 32, iterations: 1, parallelism: 1 },
+          { allowUnsafeLowCostForTesting: true },
+        ),
+      ).toThrow(KdfDowngradeError);
+    } finally {
+      if (prevEnv === undefined) delete process.env["NODE_ENV"];
+      else process.env["NODE_ENV"] = prevEnv;
+    }
+
+    const context = { accountId: "acct-1", vaultId: "vault-1", revision: 1 };
+    const envelope = await encryptVaultEnvelope(
+      { schemaVersion: 1, entries: [] },
+      "strong-master-password",
+      context,
+      { kdfParams: ARGON2ID_FAST_TEST_PROFILE },
+    );
+
+    await expect(
+      decryptVaultEnvelope(
+        {
+          ...envelope,
+          kdfParams: { memoryKiB: 4_096, iterations: 3, parallelism: 1 },
+        },
+        "strong-master-password",
+        context,
+      ),
+    ).rejects.toThrow(KdfDowngradeError);
+
+    await expect(
+      openVaultEnvelope(
+        {
+          ...envelope,
+          kdfParams: { memoryKiB: 65_536, iterations: 1, parallelism: 1 },
+        },
+        "strong-master-password",
+        context,
+      ),
+    ).rejects.toThrow(KdfDowngradeError);
+
+    await expect(
+      decryptVaultEnvelope(
+        { ...envelope, kdf: "pbkdf2" },
+        "strong-master-password",
+        context,
+      ),
+    ).rejects.toThrow(KdfDowngradeError);
+
+    await expect(
+      decryptVaultEnvelope(
+        { ...envelope, salt: encodeBase64Url(randomBytes(8)) },
+        "strong-master-password",
+        context,
+      ),
+    ).rejects.toThrow(KdfDowngradeError);
+
+    const backup = await encryptBackup(
+      { schemaVersion: 1, entries: [] },
+      "strong-backup-password",
+      { kdfParams: ARGON2ID_FAST_TEST_PROFILE },
+    );
+    await expect(
+      decryptBackup(
+        {
+          ...backup,
+          envelope: {
+            ...backup.envelope,
+            kdfParams: { memoryKiB: 1_024, iterations: 1, parallelism: 1 },
+          },
+        },
+        "strong-backup-password",
+      ),
+    ).rejects.toThrow(KdfDowngradeError);
   });
 });

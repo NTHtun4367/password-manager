@@ -4,6 +4,7 @@ export interface DeviceSession {
   userId: Types.ObjectId;
   sessionId: string;
   deviceName: string;
+  refreshTokenHash: string | null;
   revokedAt: Date | null;
   lastSeenAt: Date;
   expiresAt: Date;
@@ -30,6 +31,11 @@ const deviceSessionSchema = new Schema<DeviceSession>(
       trim: true,
       maxlength: 128,
       default: "Unknown Device",
+    },
+    refreshTokenHash: {
+      type: String,
+      default: null,
+      select: false,
     },
     revokedAt: {
       type: Date,

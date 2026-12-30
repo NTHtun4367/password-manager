@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   BrowserWindow,
+  Menu,
   app,
   powerMonitor,
   protocol,
@@ -35,6 +36,13 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
+
+// Disable Electron/Chromium crash reporting and minidump generation before app readiness
+// so decrypted vault material in memory is never written to disk on crash.
+// (crashReporter.start is intentionally never called.)
+app.commandLine.appendSwitch("disable-crash-reporter");
+app.commandLine.appendSwitch("disable-breakpad");
+app.commandLine.appendSwitch("disable-in-process-stack-traces");
 
 // Enforce OS-level Chromium sandboxing before app readiness.
 app.enableSandbox();
@@ -162,11 +170,16 @@ async function createMainWindow(): Promise<{ window: BrowserWindow; allowedOrigi
     },
   });
 
-  registerGlobalWindowHardening(window, config.allowedOrigin, async (url) => {
-    if (isSafeExternalUrl(url)) {
-      await shell.openExternal(url);
-    }
-  });
+  registerGlobalWindowHardening(
+    window,
+    config.allowedOrigin,
+    async (url) => {
+      if (isSafeExternalUrl(url)) {
+        await shell.openExternal(url);
+      }
+    },
+    { isPackaged: app.isPackaged },
+  );
 
   window.once("ready-to-show", () => {
     window.show();
@@ -208,6 +221,11 @@ if (hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    if (app.isPackaged && process.platform !== "darwin") {
+      // Remove default application menu (including View -> Toggle Developer Tools).
+      Menu.setApplicationMenu(null);
+    }
+
     const created = await createMainWindow();
     mainWindow = created.window;
     activeAllowedOrigin = created.allowedOrigin;

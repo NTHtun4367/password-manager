@@ -184,7 +184,24 @@ describe("Encrypted backup export & restore lifecycle", () => {
     );
     expect(extraField.ok).toBe(false);
 
-    // 4. Tampered checksum rejected before decryption.
+    // 4. Downgraded KDF parameters rejected with explicit KdfDowngradeError message.
+    const downgradedKdf = await manager.restoreFromBackup(
+      JSON.stringify({
+        ...exported.backup,
+        envelope: {
+          ...exported.backup.envelope,
+          kdfParams: { memoryKiB: 4_096, iterations: 1, parallelism: 1 },
+        },
+      }),
+      "correct-backup-password",
+      "replace",
+    );
+    expect(downgradedKdf.ok).toBe(false);
+    if (!downgradedKdf.ok) {
+      expect(downgradedKdf.error).toMatch(/KDF downgrade rejected/i);
+    }
+
+    // 5. Tampered checksum rejected before decryption.
     const tamperedChecksum = await manager.restoreFromBackup(
       JSON.stringify({
         ...exported.backup,

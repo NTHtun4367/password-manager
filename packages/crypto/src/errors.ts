@@ -31,6 +31,21 @@ export class CryptoValidationError extends CryptoError {
 }
 
 /**
+ * Raised when an envelope, backup, prelogin response, or caller supplies
+ * Argon2id parameters, algorithm, or salt length below the OWASP minimum floor.
+ * Extends CryptoValidationError for backward compatibility.
+ */
+export class KdfDowngradeError extends CryptoValidationError {
+  public readonly reason: string;
+
+  constructor(reason: string) {
+    super(`KDF downgrade rejected: ${reason}`);
+    this.name = "KdfDowngradeError";
+    this.reason = reason;
+  }
+}
+
+/**
  * Raised when an envelope or backup declares an unsupported protocol version.
  */
 export class CryptoUnsupportedVersionError extends CryptoError {

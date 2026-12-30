@@ -1,4 +1,8 @@
-import { verifyBackupChecksum } from "@vaultzero/crypto";
+import {
+  KdfDowngradeError,
+  assertEnvelopeMeetsKdfFloor,
+  verifyBackupChecksum,
+} from "@vaultzero/crypto";
 import {
   BACKUP_FILE_EXTENSION,
   CRYPTO_VERSION,
@@ -42,6 +46,17 @@ export function parseAndValidateBackupJson(rawJson: string): ParseBackupResult {
       ok: false,
       error: `Unsupported backup format version (${String(parsedJson.version)}).`,
     };
+  }
+
+  if ("envelope" in parsedJson) {
+    try {
+      assertEnvelopeMeetsKdfFloor((parsedJson as { envelope: unknown }).envelope);
+    } catch (error) {
+      if (error instanceof KdfDowngradeError) {
+        return { ok: false, error: error.message };
+      }
+      throw error;
+    }
   }
 
   const validated = encryptedBackupSchema.safeParse(parsedJson);

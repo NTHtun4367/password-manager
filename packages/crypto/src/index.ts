@@ -20,6 +20,7 @@ export {
   utf8Encode,
 } from "./encoding.js";
 export {
+  assertEnvelopeMeetsKdfFloor,
   computeEnvelopeSha256,
   createVaultEnvelope,
   decryptBackup,
@@ -40,10 +41,13 @@ export {
   CryptoError,
   CryptoUnsupportedVersionError,
   CryptoValidationError,
+  KdfDowngradeError,
 } from "./errors.js";
 export {
   ARGON2ID_FAST_TEST_PROFILE,
   ARGON2ID_PRODUCTION_PROFILE,
+  assertArgon2idMinimumFloor,
+  checkArgon2idDowngrade,
   deriveBackupKey,
   deriveBackupKeyAsync,
   deriveBackupKeyFromMasterKey,
@@ -53,6 +57,7 @@ export {
   deriveVaultKeys,
   deriveVaultKeysAsync,
   validateArgon2idParams,
+  type KdfValidationOptions,
 } from "./kdf.js";
 export { constantTimeEqual, withZeroized, zeroize, zeroizeAll } from "./memory.js";
 export {

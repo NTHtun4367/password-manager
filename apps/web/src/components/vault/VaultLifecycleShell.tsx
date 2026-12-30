@@ -213,17 +213,60 @@ export function VaultLifecycleShell() {
     [],
   );
 
-  const setSyncErrorStatus = useCallback((message: string) => {
+  const setSyncErrorStatus = useCallback((message: string, label = "Sync Error") => {
     const active = syncSessionRef.current;
     setSyncStatus({
       state: "error",
-      label: "Sync Error",
+      label,
       message,
       email: active?.user.email ?? null,
       remoteRevision: remoteRevisionRef.current,
       lastSyncedAt: null,
     });
   }, []);
+
+  const refreshAccessSession = useCallback(async (): Promise<AuthSessionResponse | null> => {
+    const client = syncClientRef.current;
+    if (!client) return null;
+    const refreshed = await client.refreshSession();
+    if (refreshed.status !== "ok") {
+      return null;
+    }
+    setActiveSyncSession(refreshed.data);
+    return refreshed.data;
+  }, [setActiveSyncSession]);
+
+  const pullVaultWithRollbackGuard = useCallback(
+    async (session: AuthSessionResponse) => {
+      const client = syncClientRef.current;
+      const manager = managerRef.current;
+      if (!client || !manager) {
+        return {
+          status: "error" as const,
+          message: "Sync client unavailable.",
+        };
+      }
+      const minRevision = Math.max(
+        manager.getVerifiedSyncRevision(session.user.id),
+        client.getHighestVerifiedRevision(session.user.id),
+      );
+      let result = await client.pullVault(session.accessToken, {
+        accountId: session.user.id,
+        minRevision,
+      });
+      if (result.status === "unauthorized") {
+        const refreshed = await refreshAccessSession();
+        if (refreshed) {
+          result = await client.pullVault(refreshed.accessToken, {
+            accountId: refreshed.user.id,
+            minRevision,
+          });
+        }
+      }
+      return result;
+    },
+    [refreshAccessSession],
+  );
 
   const refreshSyncDevices = useCallback(async (accessToken: string) => {
     const client = syncClientRef.current;
@@ -283,7 +326,7 @@ export function VaultLifecycleShell() {
       lastSyncedAt: null,
     });
 
-    const res = await client.pushVault(
+    let res = await client.pushVault(
       session.accessToken,
       recordToPush.vaultId,
       expectedRevision,
@@ -291,12 +334,26 @@ export function VaultLifecycleShell() {
     );
 
     if (res.status === "unauthorized") {
+      const refreshed = await refreshAccessSession();
+      if (refreshed) {
+        res = await client.pushVault(
+          refreshed.accessToken,
+          recordToPush.vaultId,
+          expectedRevision,
+          recordToPush.envelope,
+        );
+      }
+    }
+
+    if (res.status === "unauthorized") {
       setActiveSyncSession(null);
       setSyncErrorStatus(res.message);
       return { ok: false, message: res.message };
     }
     if (res.status === "conflict") {
-      remoteRevisionRef.current = res.currentRevision;
+      if (res.currentRevision >= remoteRevisionRef.current) {
+        remoteRevisionRef.current = res.currentRevision;
+      }
       const message = `${res.message} (server revision: ${res.currentRevision}).`;
       setSyncErrorStatus(message);
       return { ok: false, message };
@@ -312,13 +369,14 @@ export function VaultLifecycleShell() {
       updatedAt: res.data.updatedAt,
     };
     await manager.commitSyncedRecord(confirmedRecord, mutationSeq);
+    client.recordVerifiedRevision(session.user.id, res.data.revision);
     setSyncedStatus(session.user.email, res.data.revision, res.data.updatedAt);
 
     return {
       ok: true,
       message: `Synced with MongoDB (server revision ${res.data.revision}).`,
     };
-  }, [setActiveSyncSession, setSyncErrorStatus, setSyncedStatus]);
+  }, [refreshAccessSession, setActiveSyncSession, setSyncErrorStatus, setSyncedStatus]);
 
   const enqueueSyncPush = useCallback((): Promise<{ ok: boolean; message: string }> => {
     const nextTask = pushChainRef.current.then(
@@ -437,17 +495,20 @@ export function VaultLifecycleShell() {
         return;
       }
 
-      const activeSession = authResult.data;
-      setActiveSyncSession(activeSession);
-      void refreshSyncDevices(activeSession.accessToken);
+      const activeSync = authResult.data;
+      setActiveSyncSession(activeSync);
+      void refreshSyncDevices(activeSync.accessToken);
 
-      const remoteResult = await client.pullVault(activeSession.accessToken);
+      const remoteResult = await pullVaultWithRollbackGuard(activeSync);
       if (remoteResult.status !== "ok") {
         if (remoteResult.status === "unauthorized") {
           setActiveSyncSession(null);
         }
         setSyncDialogError(remoteResult.message);
-        setSyncErrorStatus(remoteResult.message);
+        setSyncErrorStatus(
+          remoteResult.message,
+          remoteResult.status === "rollback" ? "Rollback Detected" : "Sync Error",
+        );
         return;
       }
 
@@ -463,15 +524,15 @@ export function VaultLifecycleShell() {
           const pushed = await enqueueSyncPush();
           if (pushed.ok) {
             setSyncDialogMessage(
-              `Signed in as ${activeSession.user.email}. ${pushed.message}`,
+              `Signed in as ${activeSync.user.email}. ${pushed.message}`,
             );
           } else {
             setSyncDialogError(pushed.message);
           }
         } else {
-          setSyncedStatus(activeSession.user.email, 0, null);
+          setSyncedStatus(activeSync.user.email, 0, null);
           setSyncDialogMessage(
-            `Signed in as ${activeSession.user.email}. No remote vault exists yet — create or unlock your vault to push it to MongoDB.`,
+            `Signed in as ${activeSync.user.email}. No remote vault exists yet — create or unlock your vault to push it to MongoDB.`,
           );
         }
         return;
@@ -479,7 +540,7 @@ export function VaultLifecycleShell() {
 
       const localSnapshot = manager.getSnapshot();
       const localRecord = await manager.getEncryptedRecord();
-      const sameAccount = localRecord?.accountId === activeSession.user.id;
+      const sameAccount = localRecord?.accountId === activeSync.user.id;
       const sameVault = localRecord?.vaultId === remoteResult.data.vaultId;
 
       // Already up to date with MongoDB.
@@ -489,8 +550,12 @@ export function VaultLifecycleShell() {
         sameVault &&
         localRecord.revision === remoteResult.data.revision
       ) {
+        client.recordVerifiedRevision(
+          activeSync.user.id,
+          remoteResult.data.revision,
+        );
         setSyncedStatus(
-          activeSession.user.email,
+          activeSync.user.email,
           remoteResult.data.revision,
           remoteResult.data.updatedAt,
         );
@@ -525,7 +590,7 @@ export function VaultLifecycleShell() {
       if (shouldAutoPull) {
         const applied = await manager.applyRemoteVault(
           {
-            accountId: activeSession.user.id,
+            accountId: activeSync.user.id,
             vaultId: remoteResult.data.vaultId,
             revision: remoteResult.data.revision,
             updatedAt: remoteResult.data.updatedAt,
@@ -539,8 +604,12 @@ export function VaultLifecycleShell() {
           setSyncErrorStatus(message);
           return;
         }
+        client.recordVerifiedRevision(
+          activeSync.user.id,
+          remoteResult.data.revision,
+        );
         setSyncedStatus(
-          activeSession.user.email,
+          activeSync.user.email,
           remoteResult.data.revision,
           remoteResult.data.updatedAt,
         );
@@ -556,7 +625,7 @@ export function VaultLifecycleShell() {
         state: "error",
         label: "Sync Error",
         message: "Local and remote vaults differ. Open Sync settings to choose push or pull.",
-        email: activeSession.user.email,
+        email: activeSync.user.email,
         remoteRevision: remoteResult.data.revision,
         lastSyncedAt: remoteResult.data.updatedAt,
       });
@@ -601,7 +670,7 @@ export function VaultLifecycleShell() {
     });
 
     try {
-      const res = await client.pullVault(session.accessToken);
+      const res = await pullVaultWithRollbackGuard(session);
       if (res.status === "unauthorized") {
         setActiveSyncSession(null);
         setSyncDialogError(res.message);
@@ -610,7 +679,10 @@ export function VaultLifecycleShell() {
       }
       if (res.status !== "ok") {
         setSyncDialogError(res.message);
-        setSyncErrorStatus(res.message);
+        setSyncErrorStatus(
+          res.message,
+          res.status === "rollback" ? "Rollback Detected" : "Sync Error",
+        );
         return;
       }
 
@@ -648,6 +720,7 @@ export function VaultLifecycleShell() {
         return;
       }
 
+      client.recordVerifiedRevision(session.user.id, res.data.revision);
       setSyncedStatus(session.user.email, res.data.revision, res.data.updatedAt);
       setSyncDialogMessage(
         `Pulled and verified remote revision ${res.data.revision} from MongoDB.`,
@@ -686,6 +759,7 @@ export function VaultLifecycleShell() {
   }
 
   function handleSyncSignOut() {
+    void syncClientRef.current?.logout();
     setActiveSyncSession(null);
     setSyncStatus(LOCAL_ONLY_SYNC_STATUS);
     setSyncDialogError(null);
@@ -737,7 +811,7 @@ export function VaultLifecycleShell() {
         lastSyncedAt: null,
       });
 
-      const remote = await client.pullVault(activeSync.accessToken);
+      const remote = await pullVaultWithRollbackGuard(activeSync);
       if (remote.status === "unauthorized") {
         setActiveSyncSession(null);
         setSyncErrorStatus(remote.message);
@@ -745,7 +819,13 @@ export function VaultLifecycleShell() {
         return;
       }
       if (remote.status !== "ok") {
-        setSyncErrorStatus(remote.message);
+        setSyncErrorStatus(
+          remote.message,
+          remote.status === "rollback" ? "Rollback Detected" : "Sync Error",
+        );
+        if (remote.status === "rollback") {
+          setSyncDialogError(remote.message);
+        }
         await manager.unlockVault(candidatePassword);
         return;
       }
@@ -764,6 +844,10 @@ export function VaultLifecycleShell() {
           candidatePassword,
         );
         if (applied.ok) {
+          client.recordVerifiedRevision(
+            activeSync.user.id,
+            remote.data.revision,
+          );
           setSyncedStatus(
             activeSync.user.email,
             remote.data.revision,

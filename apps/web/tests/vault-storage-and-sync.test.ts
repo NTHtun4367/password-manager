@@ -236,7 +236,32 @@ describe("IndexedDB encrypted browser storage and sync AAD rebinding", () => {
     expect(staleCommit).toBe(false);
     expect(localManager.getSnapshot().entryCount).toBe(2);
 
+    // Persisted verifiedSyncRevisions survives refresh and rejects lower server revision
+    // while allowing offline local edits above the last verified server revision.
+    const freshAfterReload = new VaultSessionManager({
+      storage: localStorageAdapter,
+      kdfParams: ARGON2ID_FAST_TEST_PROFILE,
+    });
+    await freshAfterReload.initialize();
+    expect(freshAfterReload.getVerifiedSyncRevision(remoteAccountId)).toBe(1);
+
+    const rollbackApplied = await freshAfterReload.applyRemoteVault(
+      {
+        accountId: remoteAccountId,
+        vaultId: afterSync!.vaultId,
+        revision: 0,
+        updatedAt: afterSync!.updatedAt,
+        envelope: afterSync!.envelope,
+      },
+      masterPassword,
+    );
+    expect(rollbackApplied.ok).toBe(false);
+    if (!rollbackApplied.ok) {
+      expect(rollbackApplied.error).toContain("Potential vault rollback detected");
+    }
+
     localManager.dispose();
     freshManager.dispose();
+    freshAfterReload.dispose();
   });
 });

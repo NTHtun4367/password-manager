@@ -120,6 +120,13 @@ describe("Zero-knowledge sync API integration (MongoDB)", () => {
     const userId = registerRes.body.user.id as string;
     const tokenA = registerRes.body.accessToken as string;
     expect(tokenA.length).toBeGreaterThan(20);
+    expect(registerRes.body.refreshToken).toBeUndefined();
+    const registerCookie = String(registerRes.headers["set-cookie"] ?? "");
+    expect(registerCookie).toContain("vz_refresh=");
+    expect(registerCookie).toContain("HttpOnly");
+    expect(registerCookie).toContain("SameSite=Strict");
+    expect(registerCookie).toContain(`Path=${API_PREFIX}/auth`);
+    expect(registerRes.headers["cache-control"]).toContain("no-store");
 
     // Verify stored account hashes AuthKey again and never stores raw keys or passwords.
     const rawUser = await UserAccountModel.findById(userId).select("+authVerifier").lean();
@@ -128,6 +135,33 @@ describe("Zero-knowledge sync API integration (MongoDB)", () => {
     expect(rawUserJson).not.toContain(masterPassword);
     expect(rawUserJson).not.toContain(authKeyB64);
     expect(rawUserJson).not.toContain(vekB64);
+
+    // Refresh cookie rotates on /auth/refresh and revokes session on replay.
+    const firstCookiePair = registerCookie.split(";")[0]!;
+    const refreshRes = await request(app)
+      .post(`${API_PREFIX}/auth/refresh`)
+      .set("Cookie", firstCookiePair);
+    expect(refreshRes.status).toBe(200);
+    expect(refreshRes.body.accessToken.length).toBeGreaterThan(20);
+    const rotatedCookie = String(refreshRes.headers["set-cookie"] ?? "").split(";")[0]!;
+    expect(rotatedCookie).not.toBe(firstCookiePair);
+
+    // Replaying old cookie revokes session immediately (reuse detection).
+    const replayRes = await request(app)
+      .post(`${API_PREFIX}/auth/refresh`)
+      .set("Cookie", firstCookiePair);
+    expect(replayRes.status).toBe(401);
+    const revokedAfterReplay = await request(app)
+      .post(`${API_PREFIX}/auth/refresh`)
+      .set("Cookie", rotatedCookie);
+    expect(revokedAfterReplay.status).toBe(401);
+
+    // Re-login to get a fresh active session A for subsequent assertions.
+    const reloginA = await request(app)
+      .post(`${API_PREFIX}/auth/login`)
+      .send({ email, authKey: authKeyB64, deviceName: "Laptop A" });
+    expect(reloginA.status).toBe(200);
+    const activeTokenA = reloginA.body.accessToken as string;
 
     // Prelogin returns real salt for known user and decoy salt for unknown user.
     const realPrelogin = await request(app)
@@ -170,14 +204,14 @@ describe("Zero-knowledge sync API integration (MongoDB)", () => {
     // Session list returns both active sessions.
     const listRes = await request(app)
       .get(`${API_PREFIX}/sessions`)
-      .set("Authorization", `Bearer ${tokenA}`);
+      .set("Authorization", `Bearer ${activeTokenA}`);
     expect(listRes.status).toBe(200);
     expect(listRes.body.sessions.length).toBe(2);
 
     // Revoking Desktop B immediately invalidates its JWT.
     const revokeRes = await request(app)
       .delete(`${API_PREFIX}/sessions/${sessionBId}`)
-      .set("Authorization", `Bearer ${tokenA}`);
+      .set("Authorization", `Bearer ${activeTokenA}`);
     expect(revokeRes.status).toBe(204);
 
     const afterRevoke = await request(app)
@@ -316,6 +350,19 @@ describe("Zero-knowledge sync API integration (MongoDB)", () => {
       .send({ vaultId, expectedRevision: 1, envelope: env2a.envelope });
     expect(stale.status).toBe(409);
     expect(stale.body.error.details.currentRevision).toEqual(["2"]);
+
+    // Server detects collection rollback when VaultMetadata.currentRevision > EncryptedVault.revision.
+    await VaultMetadataModel.updateOne(
+      { userId: new mongoose.Types.ObjectId(userId), vaultId },
+      { $set: { currentRevision: 5 } },
+    );
+    const rollbackGet = await request(app)
+      .get(`${API_PREFIX}/vault`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(rollbackGet.status).toBe(409);
+    expect(rollbackGet.body.error.message).toContain(
+      "Potential vault rollback detected",
+    );
 
     // Privacy check: AuditEvent documents contain no emails, passwords, or ciphertexts.
     const audits = await AuditEventModel.find({

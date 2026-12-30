@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { Router, type Router as ExpressRouter } from "express";
+import { Router, type Request, type Router as ExpressRouter } from "express";
+import { trusted } from "mongoose";
 import {
   ARGON2ID_DEFAULTS,
   authSessionResponseSchema,
@@ -19,7 +20,17 @@ import {
   hashAuthKey,
   verifyAuthKey,
 } from "../lib/auth-verifier.js";
-import { signAccessToken } from "../lib/tokens.js";
+import {
+  REFRESH_COOKIE_NAME,
+  clearRefreshCookie,
+  generateRefreshToken,
+  hashRefreshToken,
+  parseCookies,
+  parseRefreshCookieValue,
+  setRefreshCookie,
+  signAccessToken,
+  verifyRefreshToken,
+} from "../lib/tokens.js";
 import { validateBody } from "../middleware/validate.js";
 import { DeviceSessionModel } from "../models/device-session.model.js";
 import { UserAccountModel } from "../models/user-account.model.js";
@@ -36,6 +47,14 @@ function isDuplicateKeyError(error: unknown): boolean {
     "code" in error &&
     error.code === 11000
   );
+}
+
+function hasAllowedOrigin(req: Request, env: AppEnv): boolean {
+  const origin = req.header("origin");
+  if (!origin) {
+    return true;
+  }
+  return env.corsOrigins.has(origin);
 }
 
 export function createAuthRouter(env: AppEnv): ExpressRouter {
@@ -108,6 +127,7 @@ export function createAuthRouter(env: AppEnv): ExpressRouter {
 
       const now = new Date();
       const sessionId = randomUUID();
+      const refreshToken = generateRefreshToken();
       const sessionExpiresAt = new Date(
         now.getTime() + env.sessionTtlDays * 24 * 60 * 60 * 1000,
       );
@@ -115,6 +135,7 @@ export function createAuthRouter(env: AppEnv): ExpressRouter {
         userId: user._id,
         sessionId,
         deviceName: deviceName ?? "Unknown Device",
+        refreshTokenHash: hashRefreshToken(refreshToken),
         revokedAt: null,
         lastSeenAt: now,
         expiresAt: sessionExpiresAt,
@@ -126,6 +147,7 @@ export function createAuthRouter(env: AppEnv): ExpressRouter {
         env.jwtTtlSeconds,
       );
 
+      setRefreshCookie(res, env, sessionId, refreshToken);
       await recordAuditEvent(user._id, "account.registered", sessionId);
 
       const response = authSessionResponseSchema.parse({
@@ -193,6 +215,7 @@ export function createAuthRouter(env: AppEnv): ExpressRouter {
 
       const now = new Date();
       const sessionId = randomUUID();
+      const refreshToken = generateRefreshToken();
       const sessionExpiresAt = new Date(
         now.getTime() + env.sessionTtlDays * 24 * 60 * 60 * 1000,
       );
@@ -200,6 +223,7 @@ export function createAuthRouter(env: AppEnv): ExpressRouter {
         userId: user._id,
         sessionId,
         deviceName: deviceName ?? "Unknown Device",
+        refreshTokenHash: hashRefreshToken(refreshToken),
         revokedAt: null,
         lastSeenAt: now,
         expiresAt: sessionExpiresAt,
@@ -211,6 +235,7 @@ export function createAuthRouter(env: AppEnv): ExpressRouter {
         env.jwtTtlSeconds,
       );
 
+      setRefreshCookie(res, env, sessionId, refreshToken);
       await recordAuditEvent(user._id, "auth.login_succeeded", sessionId);
 
       const response = authSessionResponseSchema.parse({
@@ -233,6 +258,186 @@ export function createAuthRouter(env: AppEnv): ExpressRouter {
       res.status(200).json(response);
     },
   );
+
+  router.post("/refresh", async (req, res) => {
+    const requestId = getRequestId(res.locals);
+    if (!hasAllowedOrigin(req, env)) {
+      const body: ApiErrorResponse = {
+        error: {
+          code: "FORBIDDEN",
+          message: "Cross-origin refresh request denied.",
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      res.status(403).json(body);
+      return;
+    }
+
+    const cookies = parseCookies(req.header("cookie"));
+    const parsedCookie = parseRefreshCookieValue(cookies[REFRESH_COOKIE_NAME]);
+    if (!parsedCookie) {
+      clearRefreshCookie(res, env);
+      const body: ApiErrorResponse = {
+        error: {
+          code: "UNAUTHORIZED",
+          message: "Refresh session missing or invalid.",
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      res.status(401).json(body);
+      return;
+    }
+
+    const now = new Date();
+    const session = await DeviceSessionModel.findOne({
+      sessionId: parsedCookie.sessionId,
+      revokedAt: null,
+      expiresAt: trusted({ $gt: now }),
+    })
+      .select("+refreshTokenHash")
+      .lean();
+
+    if (!session) {
+      clearRefreshCookie(res, env);
+      const body: ApiErrorResponse = {
+        error: {
+          code: "UNAUTHORIZED",
+          message: "Session expired or revoked.",
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      res.status(401).json(body);
+      return;
+    }
+
+    if (!verifyRefreshToken(parsedCookie.rawToken, session.refreshTokenHash)) {
+      // Refresh token reuse/tampering detected: revoke session immediately.
+      await DeviceSessionModel.updateOne(
+        { _id: session._id, revokedAt: null },
+        { $set: { revokedAt: now, refreshTokenHash: null } },
+      );
+      await recordAuditEvent(session.userId, "session.revoked", session.sessionId);
+      clearRefreshCookie(res, env);
+      const body: ApiErrorResponse = {
+        error: {
+          code: "UNAUTHORIZED",
+          message: "Session token invalid or reused; session revoked.",
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      res.status(401).json(body);
+      return;
+    }
+
+    const nextRefreshToken = generateRefreshToken();
+    const nextRefreshHash = hashRefreshToken(nextRefreshToken);
+    const rotated = await DeviceSessionModel.findOneAndUpdate(
+      {
+        _id: session._id,
+        revokedAt: null,
+        refreshTokenHash: session.refreshTokenHash,
+      },
+      {
+        $set: {
+          refreshTokenHash: nextRefreshHash,
+          lastSeenAt: now,
+        },
+      },
+      { returnDocument: "after" },
+    ).lean();
+
+    if (!rotated) {
+      clearRefreshCookie(res, env);
+      const body: ApiErrorResponse = {
+        error: {
+          code: "UNAUTHORIZED",
+          message: "Refresh session rotation conflict. Please sign in again.",
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      res.status(401).json(body);
+      return;
+    }
+
+    const user = await UserAccountModel.findOne({
+      _id: session.userId,
+      status: "active",
+    }).lean();
+    if (!user) {
+      await DeviceSessionModel.updateOne(
+        { _id: session._id },
+        { $set: { revokedAt: now, refreshTokenHash: null } },
+      );
+      clearRefreshCookie(res, env);
+      const body: ApiErrorResponse = {
+        error: {
+          code: "UNAUTHORIZED",
+          message: "Account is unavailable.",
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      res.status(401).json(body);
+      return;
+    }
+
+    const { accessToken, expiresAt } = await signAccessToken(
+      { userId: user._id.toString(), sessionId: rotated.sessionId },
+      env.jwtSecret,
+      env.jwtTtlSeconds,
+    );
+
+    setRefreshCookie(res, env, rotated.sessionId, nextRefreshToken);
+
+    const response = authSessionResponseSchema.parse({
+      accessToken,
+      expiresAt: expiresAt.toISOString(),
+      user: {
+        id: user._id.toString(),
+        email: user.email,
+      },
+      session: {
+        id: rotated.sessionId,
+        deviceName: rotated.deviceName,
+        createdAt: rotated.createdAt.toISOString(),
+        lastSeenAt: rotated.lastSeenAt.toISOString(),
+        expiresAt: rotated.expiresAt.toISOString(),
+        current: true,
+      },
+    });
+
+    res.status(200).json(response);
+  });
+
+  router.post("/logout", async (req, res) => {
+    const requestId = getRequestId(res.locals);
+    if (!hasAllowedOrigin(req, env)) {
+      const body: ApiErrorResponse = {
+        error: {
+          code: "FORBIDDEN",
+          message: "Cross-origin logout request denied.",
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      res.status(403).json(body);
+      return;
+    }
+
+    const cookies = parseCookies(req.header("cookie"));
+    const parsedCookie = parseRefreshCookieValue(cookies[REFRESH_COOKIE_NAME]);
+    if (parsedCookie) {
+      const revoked = await DeviceSessionModel.findOneAndUpdate(
+        { sessionId: parsedCookie.sessionId, revokedAt: null },
+        { $set: { revokedAt: new Date(), refreshTokenHash: null } },
+        { returnDocument: "after" },
+      ).lean();
+      if (revoked) {
+        await recordAuditEvent(revoked.userId, "session.revoked", revoked.sessionId);
+      }
+    }
+
+    clearRefreshCookie(res, env);
+    res.status(204).end();
+  });
 
   return router;
 }

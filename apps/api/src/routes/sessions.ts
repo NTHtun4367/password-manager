@@ -6,6 +6,7 @@ import {
 } from "@vaultzero/shared";
 import type { AppEnv } from "../config/env.js";
 import { recordAuditEvent } from "../lib/audit.js";
+import { clearRefreshCookie } from "../lib/tokens.js";
 import {
   requireAuth,
   type AuthenticatedContext,
@@ -73,7 +74,7 @@ export function createSessionsRouter(env: AppEnv): ExpressRouter {
 
     const revoked = await DeviceSessionModel.findOneAndUpdate(
       { userId, sessionId, revokedAt: null },
-      { $set: { revokedAt: new Date() } },
+      { $set: { revokedAt: new Date(), refreshTokenHash: null } },
       { returnDocument: "after" },
     ).lean();
 
@@ -87,6 +88,10 @@ export function createSessionsRouter(env: AppEnv): ExpressRouter {
       };
       res.status(404).json(body);
       return;
+    }
+
+    if (sessionId === auth.sessionId) {
+      clearRefreshCookie(res, env);
     }
 
     await recordAuditEvent(userId, "session.revoked", auth.sessionId);

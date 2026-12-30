@@ -15,6 +15,7 @@ export {
   desktopAppInfoSchema,
   localVaultRecordSchema,
   systemLockReasonSchema,
+  verifiedSyncRevisionSchema,
   type BackupOpenResult,
   type BackupSaveResult,
   type DesktopAppInfo,
@@ -25,6 +26,7 @@ export {
   type DesktopVaultStorageBridge,
   type LocalVaultRecord,
   type SystemLockReason,
+  type VerifiedSyncRevision,
 } from "./desktop.js";
 
 export {

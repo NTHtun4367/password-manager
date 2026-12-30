@@ -218,10 +218,44 @@ export function applySessionSecurityPolicies(
 
 export type OpenExternalHandler = (url: string) => Promise<void> | void;
 
+export interface HardenWebContentsOptions {
+  /** Disables DevTools shortcuts, inspect context menus, and DevTools opening in production. */
+  isPackaged?: boolean;
+}
+
+export interface KeyboardInputLike {
+  key?: string;
+  control?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+  meta?: boolean;
+}
+
+const DEVTOOLS_LETTER_KEYS = new Set(["i", "j", "c"]);
+
+/**
+ * Returns true for DevTools toggle/inspect shortcuts that must be blocked in
+ * packaged production builds: F12, Ctrl+Shift+I/J/C, and Cmd+Opt+I/J/C.
+ */
+export function isBlockedDevToolsShortcut(input: KeyboardInputLike): boolean {
+  const key = (input.key ?? "").toLowerCase();
+  if (key === "f12") {
+    return true;
+  }
+  if (input.control && input.shift && DEVTOOLS_LETTER_KEYS.has(key)) {
+    return true;
+  }
+  if (input.meta && input.alt && DEVTOOLS_LETTER_KEYS.has(key)) {
+    return true;
+  }
+  return false;
+}
+
 export function hardenWebContents(
   contents: WebContents,
   allowedOrigin: string,
   openExternal?: OpenExternalHandler,
+  options: HardenWebContentsOptions = {},
 ): void {
   const safeOpenExternal = (targetUrl: string): void => {
     if (!openExternal || !isSafeExternalUrl(targetUrl)) {
@@ -253,12 +287,29 @@ export function hardenWebContents(
   contents.on("will-attach-webview", (event) => {
     event.preventDefault();
   });
+
+  if (options.isPackaged) {
+    contents.on("before-input-event", (event, input) => {
+      if (isBlockedDevToolsShortcut(input)) {
+        event.preventDefault();
+      }
+    });
+
+    contents.on("context-menu", (event) => {
+      event.preventDefault();
+    });
+
+    contents.on("devtools-opened", () => {
+      contents.closeDevTools();
+    });
+  }
 }
 
 export function registerGlobalWindowHardening(
   window: BrowserWindow,
   allowedOrigin: string,
   openExternal?: OpenExternalHandler,
+  options: HardenWebContentsOptions = {},
 ): void {
-  hardenWebContents(window.webContents, allowedOrigin, openExternal);
+  hardenWebContents(window.webContents, allowedOrigin, openExternal, options);
 }

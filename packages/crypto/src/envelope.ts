@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
+  ARGON2ID_LIMITS,
   BACKUP_FORMAT,
   CRYPTO_BYTE_LENGTHS,
   CRYPTO_VERSION,
@@ -24,9 +25,11 @@ import {
   CryptoAuthenticationError,
   CryptoUnsupportedVersionError,
   CryptoValidationError,
+  KdfDowngradeError,
 } from "./errors.js";
 import {
   ARGON2ID_PRODUCTION_PROFILE,
+  assertArgon2idMinimumFloor,
   deriveBackupKeyAsync,
   deriveVaultKeysAsync,
   validateArgon2idParams,
@@ -65,6 +68,39 @@ function validateVaultPayloadInput(payload: VaultPayload): VaultPayload {
   return parsed.data;
 }
 
+/**
+ * Inspects an untrusted envelope or prelogin KDF header and throws
+ * KdfDowngradeError if the KDF algorithm, Argon2id parameters, or salt length
+ * fall below the OWASP minimum floor before any key derivation executes.
+ */
+export function assertEnvelopeMeetsKdfFloor(rawEnvelope: unknown): void {
+  if (typeof rawEnvelope !== "object" || rawEnvelope === null) {
+    return;
+  }
+  const candidate = rawEnvelope as Record<string, unknown>;
+  if ("kdf" in candidate && candidate["kdf"] !== "argon2id") {
+    throw new KdfDowngradeError(
+      `unsupported KDF algorithm "${String(candidate["kdf"])}" (expected "argon2id").`,
+    );
+  }
+  if ("kdfParams" in candidate) {
+    assertArgon2idMinimumFloor(candidate["kdfParams"]);
+  }
+  if (typeof candidate["salt"] === "string") {
+    let decodedLength: number;
+    try {
+      decodedLength = decodeBase64Url(candidate["salt"]).byteLength;
+    } catch {
+      return;
+    }
+    if (decodedLength < ARGON2ID_LIMITS.minSaltBytes) {
+      throw new KdfDowngradeError(
+        `salt length (${decodedLength} bytes) is below the minimum floor of ${ARGON2ID_LIMITS.minSaltBytes} bytes.`,
+      );
+    }
+  }
+}
+
 function parseEnvelopeStrict(raw: unknown): EncryptedVaultEnvelope {
   if (
     typeof raw === "object" &&
@@ -74,6 +110,8 @@ function parseEnvelopeStrict(raw: unknown): EncryptedVaultEnvelope {
   ) {
     throw new CryptoUnsupportedVersionError(raw.version);
   }
+
+  assertEnvelopeMeetsKdfFloor(raw);
 
   const parsed = encryptedVaultEnvelopeSchema.safeParse(raw);
   if (!parsed.success) {
@@ -92,6 +130,10 @@ function parseBackupStrict(raw: unknown): EncryptedBackup {
     raw.version !== CRYPTO_VERSION
   ) {
     throw new CryptoUnsupportedVersionError(raw.version);
+  }
+
+  if (typeof raw === "object" && raw !== null && "envelope" in raw) {
+    assertEnvelopeMeetsKdfFloor((raw as { envelope: unknown }).envelope);
   }
 
   const parsed = encryptedBackupSchema.safeParse(raw);

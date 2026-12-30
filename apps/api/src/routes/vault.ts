@@ -42,13 +42,31 @@ export function createVaultRouter(env: AppEnv): ExpressRouter {
 
   router.get("/", async (_req, res) => {
     const auth = getAuth(res.locals);
+    const requestId = getRequestId(res.locals);
     const userId = new Types.ObjectId(auth.userId);
 
-    const vault = await EncryptedVaultModel.findOne({ userId })
-      .sort({ updatedAt: -1 })
-      .lean();
+    const [vault, metadata] = await Promise.all([
+      EncryptedVaultModel.findOne({ userId }).sort({ updatedAt: -1 }).lean(),
+      VaultMetadataModel.findOne({ userId })
+        .sort({ currentRevision: -1 })
+        .lean(),
+    ]);
 
     if (!vault) {
+      if (metadata && metadata.currentRevision > 0) {
+        await recordAuditEvent(userId, "vault.conflict", auth.sessionId);
+        const rollback: ApiErrorResponse = {
+          error: {
+            code: "CONFLICT",
+            message: "Potential vault rollback detected on server storage.",
+            ...(requestId ? { requestId } : {}),
+            details: { currentRevision: [String(metadata.currentRevision)] },
+          },
+        };
+        res.status(409).json(rollback);
+        return;
+      }
+
       const empty = getVaultResponseSchema.parse({
         vaultId: null,
         revision: 0,
@@ -56,6 +74,20 @@ export function createVaultRouter(env: AppEnv): ExpressRouter {
         envelope: null,
       });
       res.status(200).json(empty);
+      return;
+    }
+
+    if (metadata && vault.revision < metadata.currentRevision) {
+      await recordAuditEvent(userId, "vault.conflict", auth.sessionId);
+      const rollback: ApiErrorResponse = {
+        error: {
+          code: "CONFLICT",
+          message: "Potential vault rollback detected on server storage.",
+          ...(requestId ? { requestId } : {}),
+          details: { currentRevision: [String(metadata.currentRevision)] },
+        },
+      };
+      res.status(409).json(rollback);
       return;
     }
 
@@ -86,16 +118,43 @@ export function createVaultRouter(env: AppEnv): ExpressRouter {
     const ciphertextSizeBytes = Math.floor((envelope.ciphertext.length * 3) / 4);
     const now = new Date();
 
+    if (expectedRevision >= 0xffff_ffff) {
+      const overflow: ApiErrorResponse = {
+        error: {
+          code: "CONFLICT",
+          message: "Vault revision limit reached. Re-key or rotate vault identifier.",
+          ...(requestId ? { requestId } : {}),
+          details: { currentRevision: [String(expectedRevision)] },
+        },
+      };
+      res.status(409).json(overflow);
+      return;
+    }
+
     if (expectedRevision === 0) {
-      const existingAny = await EncryptedVaultModel.findOne({ userId }).lean();
-      if (existingAny) {
+      const [existingAny, existingMeta] = await Promise.all([
+        EncryptedVaultModel.findOne({ userId }).lean(),
+        VaultMetadataModel.findOne({ userId })
+          .sort({ currentRevision: -1 })
+          .lean(),
+      ]);
+      if (existingAny || (existingMeta && existingMeta.currentRevision > 0)) {
         await recordAuditEvent(userId, "vault.conflict", auth.sessionId);
         const conflict: ApiErrorResponse = {
           error: {
             code: "CONFLICT",
             message: "Vault revision conflict. Pull the latest encrypted vault and retry.",
             ...(requestId ? { requestId } : {}),
-            details: { currentRevision: [String(existingAny.revision)] },
+            details: {
+              currentRevision: [
+                String(
+                  Math.max(
+                    existingAny?.revision ?? 0,
+                    existingMeta?.currentRevision ?? 0,
+                  ),
+                ),
+              ],
+            },
           },
         };
         res.status(409).json(conflict);

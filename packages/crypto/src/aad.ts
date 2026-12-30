@@ -72,8 +72,14 @@ export function buildVaultAad(
 ): Uint8Array<ArrayBuffer> {
   requireNonEmptyString(context.accountId, "accountId");
   requireNonEmptyString(context.vaultId, "vaultId");
-  if (!Number.isInteger(context.revision) || context.revision < 1) {
-    throw new CryptoValidationError("revision must be a positive integer.");
+  if (
+    !Number.isInteger(context.revision) ||
+    context.revision < 1 ||
+    context.revision > 0xffff_ffff
+  ) {
+    throw new CryptoValidationError(
+      "revision must be an integer between 1 and 4294967295.",
+    );
   }
 
   const contextBytes = concatBytes(
@@ -97,8 +103,23 @@ export function buildBackupAad(
     throw new CryptoValidationError(`Backup format must be "${BACKUP_FORMAT}".`);
   }
   requireNonEmptyString(metadata.createdAt, "createdAt");
-  if (!Number.isInteger(metadata.entryCount) || metadata.entryCount < 0) {
-    throw new CryptoValidationError("entryCount must be a non-negative integer.");
+  if (
+    !Number.isInteger(metadata.version) ||
+    metadata.version < 1 ||
+    metadata.version > 0xffff_ffff
+  ) {
+    throw new CryptoValidationError(
+      "version must be an integer between 1 and 4294967295.",
+    );
+  }
+  if (
+    !Number.isInteger(metadata.entryCount) ||
+    metadata.entryCount < 0 ||
+    metadata.entryCount > 0xffff_ffff
+  ) {
+    throw new CryptoValidationError(
+      "entryCount must be an integer between 0 and 4294967295.",
+    );
   }
 
   const contextBytes = concatBytes(

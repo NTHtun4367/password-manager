@@ -21,8 +21,11 @@ export interface AesGcmEncryptionResult {
 }
 
 export interface VaultAadContext {
+  /** Synced user ID (or local-only account UUID before first sync). */
   accountId: string;
+  /** Unique vault identifier bound into AES-256-GCM AAD. */
   vaultId: string;
+  /** Monotonic positive uint32 revision bound into AES-256-GCM AAD. */
   revision: number;
 }
 

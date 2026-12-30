@@ -10,7 +10,7 @@ import {
   type Argon2idParams,
 } from "@vaultzero/shared";
 import { normalizePasswordToUtf8, utf8Encode } from "./encoding.js";
-import { CryptoValidationError } from "./errors.js";
+import { CryptoValidationError, KdfDowngradeError } from "./errors.js";
 import { zeroize, zeroizeAll } from "./memory.js";
 import type { DerivedVaultKeys } from "./types.js";
 
@@ -40,19 +40,143 @@ export const ARGON2ID_FAST_TEST_PROFILE: Argon2idParams = {
   parallelism: ARGON2ID_LIMITS.minParallelism,
 };
 
-export function validateArgon2idParams(
-  params: Argon2idParams = ARGON2ID_PRODUCTION_PROFILE,
-): Argon2idParams {
-  const parsed = argon2idParamsSchema.safeParse(params);
-  if (!parsed.success) {
-    throw new CryptoValidationError(
-      `Invalid Argon2id parameters: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
-    );
-  }
-  return parsed.data;
+export interface KdfValidationOptions {
+  /**
+   * Explicit unit-test-only override permitting sub-floor Argon2id costs on
+   * direct master-key derivation helpers. Rejected at runtime when
+   * NODE_ENV === "production", and never accepted by envelope/backup decryption.
+   */
+  allowUnsafeLowCostForTesting?: boolean;
 }
 
-function assertSaltLength(salt: Uint8Array): void {
+function isProductionRuntime(): boolean {
+  if (typeof globalThis === "undefined" || !("process" in globalThis)) {
+    return false;
+  }
+  const proc = (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process;
+  return proc?.env?.["NODE_ENV"] === "production";
+}
+
+function assertTestOverrideAllowed(options?: KdfValidationOptions): boolean {
+  if (!options?.allowUnsafeLowCostForTesting) {
+    return false;
+  }
+  if (isProductionRuntime()) {
+    throw new KdfDowngradeError(
+      "Test-only low-cost KDF override is forbidden in production.",
+    );
+  }
+  return true;
+}
+
+/**
+ * Checks raw KDF parameters against OWASP minimum Argon2id floors before
+ * running key derivation or schema parsing, returning a human-readable violation
+ * message when downgraded (or null when acceptable).
+ */
+export function checkArgon2idDowngrade(rawParams: unknown): string | null {
+  if (typeof rawParams !== "object" || rawParams === null) {
+    return null;
+  }
+  const candidate = rawParams as Record<string, unknown>;
+  const memoryKiB = candidate["memoryKiB"];
+  const iterations = candidate["iterations"];
+  const parallelism = candidate["parallelism"];
+
+  if (
+    typeof memoryKiB === "number" &&
+    Number.isFinite(memoryKiB) &&
+    memoryKiB < ARGON2ID_LIMITS.minMemoryKiB
+  ) {
+    return `memoryKiB (${memoryKiB}) is below the minimum floor of ${ARGON2ID_LIMITS.minMemoryKiB} KiB (19 MiB).`;
+  }
+  if (
+    typeof iterations === "number" &&
+    Number.isFinite(iterations) &&
+    iterations < ARGON2ID_LIMITS.minIterations
+  ) {
+    return `iterations (${iterations}) is below the minimum floor of ${ARGON2ID_LIMITS.minIterations}.`;
+  }
+  if (
+    typeof parallelism === "number" &&
+    Number.isFinite(parallelism) &&
+    parallelism < ARGON2ID_LIMITS.minParallelism
+  ) {
+    return `parallelism (${parallelism}) is below the minimum floor of ${ARGON2ID_LIMITS.minParallelism}.`;
+  }
+  return null;
+}
+
+/**
+ * Throws KdfDowngradeError if the provided Argon2id parameters fall below the
+ * OWASP minimum floor (memory >= 19 MiB, iterations >= 2, parallelism >= 1).
+ */
+export function assertArgon2idMinimumFloor(rawParams: unknown): void {
+  const violation = checkArgon2idDowngrade(rawParams);
+  if (violation !== null) {
+    throw new KdfDowngradeError(violation);
+  }
+}
+
+export function validateArgon2idParams(
+  params: Argon2idParams = ARGON2ID_PRODUCTION_PROFILE,
+  options?: KdfValidationOptions,
+): Argon2idParams {
+  const allowLowCost = assertTestOverrideAllowed(options);
+
+  if (!allowLowCost) {
+    assertArgon2idMinimumFloor(params);
+    const parsed = argon2idParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new CryptoValidationError(
+        `Invalid Argon2id parameters: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
+      );
+    }
+    return parsed.data;
+  }
+
+  // Test-only override still enforces integer bounds, DoS ceilings, and RFC 9106 m >= 8*p.
+  if (
+    typeof params !== "object" ||
+    params === null ||
+    !Number.isInteger(params.memoryKiB) ||
+    !Number.isInteger(params.iterations) ||
+    !Number.isInteger(params.parallelism)
+  ) {
+    throw new CryptoValidationError("Argon2id parameters must be integers.");
+  }
+  if (
+    params.memoryKiB < 8 ||
+    params.memoryKiB > ARGON2ID_LIMITS.maxMemoryKiB ||
+    params.iterations < 1 ||
+    params.iterations > ARGON2ID_LIMITS.maxIterations ||
+    params.parallelism < 1 ||
+    params.parallelism > ARGON2ID_LIMITS.maxParallelism ||
+    params.memoryKiB < 8 * params.parallelism
+  ) {
+    throw new CryptoValidationError(
+      "Test Argon2id parameters violate RFC 9106 or safety bounds.",
+    );
+  }
+  return {
+    memoryKiB: params.memoryKiB,
+    iterations: params.iterations,
+    parallelism: params.parallelism,
+  };
+}
+
+function assertSaltLength(
+  salt: Uint8Array,
+  options?: KdfValidationOptions,
+): void {
+  const allowLowCost = assertTestOverrideAllowed(options);
+  if (!allowLowCost && salt.byteLength < ARGON2ID_LIMITS.minSaltBytes) {
+    throw new KdfDowngradeError(
+      `salt length (${salt.byteLength} bytes) is below the minimum floor of ${ARGON2ID_LIMITS.minSaltBytes} bytes.`,
+    );
+  }
   if (salt.byteLength !== CRYPTO_BYTE_LENGTHS.salt) {
     throw new CryptoValidationError(
       `Salt must be exactly ${CRYPTO_BYTE_LENGTHS.salt} bytes (received ${salt.byteLength}).`,
@@ -76,9 +200,10 @@ export function deriveMasterKey(
   password: string,
   salt: Uint8Array,
   params: Argon2idParams = ARGON2ID_PRODUCTION_PROFILE,
+  options?: KdfValidationOptions,
 ): Uint8Array<ArrayBuffer> {
-  const validated = validateArgon2idParams(params);
-  assertSaltLength(salt);
+  const validated = validateArgon2idParams(params, options);
+  assertSaltLength(salt, options);
   const passwordBytes = normalizePasswordToUtf8(password);
 
   try {
@@ -103,9 +228,10 @@ export async function deriveMasterKeyAsync(
   password: string,
   salt: Uint8Array,
   params: Argon2idParams = ARGON2ID_PRODUCTION_PROFILE,
+  options?: KdfValidationOptions,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const validated = validateArgon2idParams(params);
-  assertSaltLength(salt);
+  const validated = validateArgon2idParams(params, options);
+  assertSaltLength(salt, options);
   const passwordBytes = normalizePasswordToUtf8(password);
 
   try {
