@@ -94,7 +94,7 @@ export function PasswordGeneratorPanel({
     <div
       role="region"
       aria-label="Password generator"
-      className="flex flex-col gap-3 rounded-lg border bg-muted/30 p-4"
+      className="flex flex-col gap-3 rounded-xl border border-primary/20 bg-muted/40 p-4"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-sm font-medium">

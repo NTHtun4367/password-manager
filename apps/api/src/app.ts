@@ -19,7 +19,7 @@ export function createApp(env: AppEnv): Express {
   app.use(requestIdMiddleware);
   app.use(
     helmet({
-      crossOriginResourcePolicy: { policy: "same-site" },
+      crossOriginResourcePolicy: { policy: "cross-origin" },
     }),
   );
   app.use(
@@ -34,7 +34,7 @@ export function createApp(env: AppEnv): Express {
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
       exposedHeaders: ["X-Request-Id"],
-      credentials: false,
+      credentials: true,
       maxAge: 600,
     }),
   );

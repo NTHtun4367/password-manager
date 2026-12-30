@@ -12,8 +12,19 @@ import {
 } from "@vaultzero/crypto";
 import { API_PREFIX, type VaultPayload } from "@vaultzero/shared";
 import { createApp } from "../src/app.js";
-import type { AppEnv } from "../src/config/env.js";
-import { connectMongoDb, disconnectMongoDb } from "../src/lib/mongodb.js";
+import {
+  DEFAULT_DEV_MONGODB_URI,
+  ELECTRON_APP_ORIGIN,
+  parseEnv,
+  type AppEnv,
+} from "../src/config/env.js";
+import {
+  connectMongoDb,
+  disconnectMongoDb,
+  formatMongoError,
+  redactMongoUri,
+} from "../src/lib/mongodb.js";
+import { errorHandler } from "../src/middleware/error-handler.js";
 import {
   AuditEventModel,
   DeviceSessionModel,
@@ -28,7 +39,11 @@ const testEnv: AppEnv = {
   nodeEnv: "test",
   host: "127.0.0.1",
   port: 0,
-  corsOrigins: new Set(["http://127.0.0.1:3000"]),
+  corsOrigins: new Set([
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+    ELECTRON_APP_ORIGIN,
+  ]),
   mongodbUri: undefined,
   jwtSecret: "test-jwt-secret-that-is-well-over-thirty-two-characters-long",
   jwtTtlSeconds: 900,
@@ -311,5 +326,99 @@ describe("Zero-knowledge sync API integration (MongoDB)", () => {
     expect(auditJson).not.toContain(email);
     expect(auditJson).not.toContain("ULTRA-SECRET-BANK-PASSWORD-999");
     expect(auditJson).not.toContain(env1.envelope.ciphertext);
+  });
+
+  it("defaults MONGODB_URI in dev, allows localhost:3000 and app://vaultzero CORS with credentials, and redacts DB secrets", async () => {
+    const devEnv = parseEnv({ NODE_ENV: "development" });
+    expect(devEnv.mongodbUri).toBe(DEFAULT_DEV_MONGODB_URI);
+    expect(devEnv.corsOrigins.has("http://localhost:3000")).toBe(true);
+    expect(devEnv.corsOrigins.has("http://127.0.0.1:3000")).toBe(true);
+    expect(devEnv.corsOrigins.has("app://vaultzero")).toBe(true);
+
+    expect(() =>
+      parseEnv({ NODE_ENV: "development", CORS_ORIGIN: "*" }),
+    ).toThrow(/CORS_ORIGIN/);
+    expect(() =>
+      parseEnv({ NODE_ENV: "development", CORS_ORIGIN: "app://evil.example" }),
+    ).toThrow(/CORS_ORIGIN/);
+
+    // Preflight from Next.js dev origin.
+    const localhostPreflight = await request(app)
+      .options(`${API_PREFIX}/vault`)
+      .set("Origin", "http://localhost:3000")
+      .set("Access-Control-Request-Method", "PUT")
+      .set("Access-Control-Request-Headers", "Authorization, Content-Type");
+    expect(localhostPreflight.status).toBe(204);
+    expect(localhostPreflight.headers["access-control-allow-origin"]).toBe(
+      "http://localhost:3000",
+    );
+    expect(localhostPreflight.headers["access-control-allow-credentials"]).toBe(
+      "true",
+    );
+    expect(
+      localhostPreflight.headers["access-control-allow-headers"],
+    ).toContain("Authorization");
+
+    // Preflight from Electron packaged origin.
+    const electronPreflight = await request(app)
+      .options(`${API_PREFIX}/vault`)
+      .set("Origin", "app://vaultzero")
+      .set("Access-Control-Request-Method", "GET")
+      .set("Access-Control-Request-Headers", "Authorization");
+    expect(electronPreflight.status).toBe(204);
+    expect(electronPreflight.headers["access-control-allow-origin"]).toBe(
+      "app://vaultzero",
+    );
+    expect(electronPreflight.headers["access-control-allow-credentials"]).toBe(
+      "true",
+    );
+    expect(electronPreflight.headers["cross-origin-resource-policy"]).toBe(
+      "cross-origin",
+    );
+
+    // Disallowed origin is not echoed.
+    const evilRes = await request(app)
+      .get(`${API_PREFIX}/health`)
+      .set("Origin", "https://evil.example");
+    expect(evilRes.headers["access-control-allow-origin"]).toBeUndefined();
+
+    // Redaction never exposes credentials or query secrets.
+    expect(
+      redactMongoUri(
+        "mongodb+srv://secretUser:secretPass123@cluster0.example.mongodb.net/vaultzero?retryWrites=true",
+      ),
+    ).toBe("mongodb+srv://cluster0.example.mongodb.net/vaultzero");
+    const dbErr = new Error(
+      "Failed connecting to mongodb://admin:TopSecretPass@127.0.0.1:27017/vaultzero?authSource=admin",
+    );
+    dbErr.name = "MongoServerSelectionError";
+    expect(formatMongoError(dbErr)).not.toContain("TopSecretPass");
+    expect(formatMongoError(dbErr)).toContain("127.0.0.1:27017/vaultzero");
+
+    // errorHandler maps database unavailability errors to 503 SERVICE_UNAVAILABLE.
+    let statusCode = 0;
+    let payload: unknown;
+    const mockRes = {
+      locals: { requestId: "req-db-down" },
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(body: unknown) {
+        payload = body;
+        return this;
+      },
+    };
+    errorHandler(
+      dbErr,
+      {} as Parameters<typeof errorHandler>[1],
+      mockRes as unknown as Parameters<typeof errorHandler>[2],
+      () => undefined,
+    );
+    expect(statusCode).toBe(503);
+    expect(payload).toMatchObject({
+      error: { code: "SERVICE_UNAVAILABLE", requestId: "req-db-down" },
+    });
+    expect(JSON.stringify(payload)).not.toContain("TopSecretPass");
   });
 });

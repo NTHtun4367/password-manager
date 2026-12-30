@@ -2,6 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VaultEntry } from "@vaultzero/shared";
+import { ThemeProvider } from "@/components/theme/ThemeProvider";
+import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { PasswordGeneratorPanel } from "@/components/vault/PasswordGeneratorPanel";
 import { VaultWorkspace } from "@/components/vault/VaultWorkspace";
 import type { VaultLoginEntryInput } from "@/lib/vault-entries";
@@ -187,5 +189,118 @@ describe("VaultWorkspace component", () => {
     await waitFor(() => {
       expect(onDeleteEntry).toHaveBeenCalledWith(seedEntries[0]!.id);
     });
+  });
+
+  it("displays visible sync status badges and error banner in the header", () => {
+    const onOpenSync = vi.fn();
+    const { rerender } = render(
+      <VaultWorkspace
+        entries={seedEntries}
+        revision={2}
+        autoLockTimeoutMs={300_000}
+        storageLabel="Browser Encrypted Storage"
+        isBusy={false}
+        clipboardStatus={null}
+        onOpenSync={onOpenSync}
+        onAddEntry={async () => ({ ok: true, id: "new-id" })}
+        onUpdateEntry={async () => ({ ok: true })}
+        onDeleteEntry={async () => ({ ok: true })}
+        onExportBackup={async () => ({ ok: false, error: "unused" })}
+        onRestoreBackup={async () => ({ ok: true, restoredCount: 0 })}
+        onCopySecret={vi.fn()}
+        onClearClipboard={vi.fn()}
+        onLock={vi.fn()}
+      />,
+    );
+
+    const indicator = screen.getByTestId("sync-status-indicator");
+    expect(indicator.textContent).toContain("Local Only");
+    fireEvent.click(indicator);
+    expect(onOpenSync).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("sync-error-banner")).toBeNull();
+
+    rerender(
+      <VaultWorkspace
+        entries={seedEntries}
+        revision={2}
+        autoLockTimeoutMs={300_000}
+        storageLabel="Browser Encrypted Storage"
+        isBusy={false}
+        clipboardStatus={null}
+        syncStatus={{
+          state: "synced",
+          label: "Synced with MongoDB",
+          message: null,
+          email: "alice@example.com",
+          remoteRevision: 3,
+          lastSyncedAt: "2026-12-30T03:00:00.000Z",
+        }}
+        onOpenSync={onOpenSync}
+        onAddEntry={async () => ({ ok: true, id: "new-id" })}
+        onUpdateEntry={async () => ({ ok: true })}
+        onDeleteEntry={async () => ({ ok: true })}
+        onExportBackup={async () => ({ ok: false, error: "unused" })}
+        onRestoreBackup={async () => ({ ok: true, restoredCount: 0 })}
+        onCopySecret={vi.fn()}
+        onClearClipboard={vi.fn()}
+        onLock={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("sync-status-indicator").textContent).toContain(
+      "Synced with MongoDB",
+    );
+
+    rerender(
+      <VaultWorkspace
+        entries={seedEntries}
+        revision={2}
+        autoLockTimeoutMs={300_000}
+        storageLabel="Browser Encrypted Storage"
+        isBusy={false}
+        clipboardStatus={null}
+        syncStatus={{
+          state: "error",
+          label: "Sync Error",
+          message: "Database is temporarily unavailable.",
+          email: "alice@example.com",
+          remoteRevision: 3,
+          lastSyncedAt: null,
+        }}
+        onOpenSync={onOpenSync}
+        onAddEntry={async () => ({ ok: true, id: "new-id" })}
+        onUpdateEntry={async () => ({ ok: true })}
+        onDeleteEntry={async () => ({ ok: true })}
+        onExportBackup={async () => ({ ok: false, error: "unused" })}
+        onRestoreBackup={async () => ({ ok: true, restoredCount: 0 })}
+        onCopySecret={vi.fn()}
+        onClearClipboard={vi.fn()}
+        onLock={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("sync-status-indicator").textContent).toContain(
+      "Sync Error",
+    );
+    expect(screen.getByTestId("sync-error-banner").textContent).toContain(
+      "Database is temporarily unavailable.",
+    );
+  });
+});
+
+describe("ThemeToggle component", () => {
+  it("toggles between light and dark theme on documentElement", () => {
+    render(
+      <ThemeProvider>
+        <ThemeToggle />
+      </ThemeProvider>,
+    );
+
+    const toggle = screen.getByRole("button", { name: /Switch to (light|dark) theme/i });
+    const wasDark = document.documentElement.classList.contains("dark");
+    fireEvent.click(toggle);
+    expect(document.documentElement.classList.contains("dark")).toBe(!wasDark);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Switch to (light|dark) theme/i }),
+    );
+    expect(document.documentElement.classList.contains("dark")).toBe(wasDark);
   });
 });

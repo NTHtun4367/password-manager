@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { ARGON2ID_FAST_TEST_PROFILE } from "@vaultzero/crypto";
-import { ZeroKnowledgeSyncClient } from "../src/lib/sync-client.js";
+import {
+  ZeroKnowledgeSyncClient,
+  resolveApiBaseUrl,
+} from "../src/lib/sync-client.js";
 
 describe("ZeroKnowledgeSyncClient", () => {
   it("sends only derived AuthKey (never masterPassword) and handles offline and 409 conflict cleanly", async () => {
@@ -89,5 +92,51 @@ describe("ZeroKnowledgeSyncClient", () => {
     });
     const offline = await offlineClient.pullVault("jwt-token-value");
     expect(offline.status).toBe("offline");
+  });
+
+  it("normalizes NEXT_PUBLIC_API_URL, sends credentials: include, and surfaces 503 messages", async () => {
+    const prevApiUrl = process.env.NEXT_PUBLIC_API_URL;
+    const prevBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
+    delete process.env.NEXT_PUBLIC_API_URL;
+    delete process.env.NEXT_PUBLIC_API_BASE_URL;
+    try {
+      expect(resolveApiBaseUrl()).toBe("http://localhost:4000/api/v1");
+      process.env.NEXT_PUBLIC_API_URL = "http://localhost:4500/";
+      expect(resolveApiBaseUrl()).toBe("http://localhost:4500/api/v1");
+      expect(resolveApiBaseUrl("https://sync.example.com/api/v1/")).toBe(
+        "https://sync.example.com/api/v1",
+      );
+    } finally {
+      if (prevApiUrl === undefined) delete process.env.NEXT_PUBLIC_API_URL;
+      else process.env.NEXT_PUBLIC_API_URL = prevApiUrl;
+      if (prevBaseUrl === undefined) delete process.env.NEXT_PUBLIC_API_BASE_URL;
+      else process.env.NEXT_PUBLIC_API_BASE_URL = prevBaseUrl;
+    }
+
+    let seenCredentials: RequestCredentials | undefined;
+    const client = new ZeroKnowledgeSyncClient({
+      baseUrl: "http://localhost:4000",
+      fetchImpl: vi.fn<typeof fetch>(async (_input, init) => {
+        seenCredentials = init?.credentials;
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "SERVICE_UNAVAILABLE",
+              message: "Database is temporarily unavailable.",
+            },
+          }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+      kdfParams: ARGON2ID_FAST_TEST_PROFILE,
+    });
+
+    expect(client.baseUrl).toBe("http://localhost:4000/api/v1");
+    const res = await client.pullVault("jwt-token");
+    expect(seenCredentials).toBe("include");
+    expect(res).toEqual({
+      status: "error",
+      message: "Database is temporarily unavailable.",
+    });
   });
 });

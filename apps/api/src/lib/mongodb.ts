@@ -10,12 +10,78 @@ mongoose.set("sanitizeFilter", true);
 mongoose.set("bufferCommands", false);
 
 let connectPromise: Promise<typeof mongoose> | undefined;
+let listenersAttached = false;
 
 export interface MongoConnectOptions {
   uri?: string;
   autoIndex?: boolean;
   maxRetries?: number;
   initialRetryDelayMs?: number;
+}
+
+/**
+ * Strips credentials and query parameters from a MongoDB URI so it is safe to log.
+ */
+export function redactMongoUri(uri: string): string {
+  const match = /^(mongodb(?:\+srv)?):\/\/(?:[^@/?#]+@)?([^/?#]+)(?:\/([^?#]*))?/i.exec(
+    uri.trim(),
+  );
+  if (!match) {
+    return "<redacted-mongodb-uri>";
+  }
+  const scheme = match[1];
+  const hosts = match[2];
+  const dbPath = match[3] ? `/${match[3]}` : "";
+  return `${scheme}://${hosts}${dbPath}`;
+}
+
+/**
+ * Produces a credential-safe summary of a MongoDB connection error for logs.
+ */
+export function formatMongoError(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return "Unknown MongoDB error";
+  }
+  const code =
+    "code" in error && (typeof error.code === "string" || typeof error.code === "number")
+      ? ` [${error.code}]`
+      : "";
+  const scrubbedMessage = error.message
+    .replace(/mongodb(?:\+srv)?:\/\/\S+/gi, (match) => redactMongoUri(match))
+    .replace(/\s+/g, " ")
+    .trim();
+  return `${error.name}${code}: ${scrubbedMessage}`;
+}
+
+export function getConnectedDatabaseName(): string {
+  return mongoose.connection.db?.databaseName ?? mongoose.connection.name ?? "default";
+}
+
+export function isDatabaseConnected(): boolean {
+  return mongoose.connection.readyState === mongoose.ConnectionStates.connected;
+}
+
+function attachConnectionListeners(): void {
+  if (listenersAttached) {
+    return;
+  }
+  listenersAttached = true;
+
+  mongoose.connection.on("error", (error) => {
+    console.error(
+      `[@vaultzero/api] MongoDB connection error: ${formatMongoError(error)}`,
+    );
+  });
+
+  mongoose.connection.on("disconnected", () => {
+    console.warn("[@vaultzero/api] MongoDB disconnected.");
+  });
+
+  mongoose.connection.on("reconnected", () => {
+    console.log(
+      `[@vaultzero/api] MongoDB reconnected (db: ${getConnectedDatabaseName()}).`,
+    );
+  });
 }
 
 function delay(ms: number): Promise<void> {
@@ -33,12 +99,15 @@ export async function connectMongoDb(
     return false;
   }
 
+  attachConnectionListeners();
+
   if (mongoose.connection.readyState === mongoose.ConnectionStates.connected) {
     return true;
   }
 
   const maxRetries = options.maxRetries ?? 4;
   const initialDelay = options.initialRetryDelayMs ?? 500;
+  const redactedTarget = redactMongoUri(mongodbUri);
 
   if (!connectPromise) {
     connectPromise = (async () => {
@@ -58,6 +127,9 @@ export async function connectMongoDb(
             break;
           }
           const backoffMs = Math.min(initialDelay * 2 ** attempt, 8_000);
+          console.warn(
+            `[@vaultzero/api] MongoDB connect attempt ${attempt + 1}/${maxRetries + 1} failed (${redactedTarget}): ${formatMongoError(error)}. Retrying in ${backoffMs}ms...`,
+          );
           await delay(backoffMs);
           attempt += 1;
         }

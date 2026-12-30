@@ -18,6 +18,7 @@ import {
 import {
   CRYPTO_VERSION,
   LOCAL_VAULT_FORMAT,
+  localVaultRecordSchema,
   vaultPayloadSchema,
   type Argon2idParams,
   type EncryptedBackup,
@@ -142,6 +143,7 @@ export class VaultSessionManager {
   #vaultId: string | null = null;
   #decryptedPayload: VaultPayload | null = null;
   #revision: number | null = null;
+  #mutationSeq = 0;
   #snapshot: VaultSessionSnapshot;
 
   constructor(options: VaultSessionManagerOptions) {
@@ -320,6 +322,7 @@ export class VaultSessionManager {
       this.#decryptedPayload = created.payload;
       this.#vaultExists = true;
       this.#revision = revision;
+      this.#mutationSeq += 1;
       this.#lastLockReason = null;
       this.#status = "unlocked";
       this.#scheduleInactivityTimer();
@@ -382,6 +385,7 @@ export class VaultSessionManager {
       this.#decryptedPayload = opened.payload;
       this.#vaultExists = true;
       this.#revision = record.revision;
+      this.#mutationSeq += 1;
       this.#lastLockReason = null;
       this.#status = "unlocked";
       this.#scheduleInactivityTimer();
@@ -468,6 +472,7 @@ export class VaultSessionManager {
       if (this.#status === "unlocked" && this.#vaultEncryptionKey) {
         this.#decryptedPayload = parsedPayload.data;
         this.#revision = nextRevision;
+        this.#mutationSeq += 1;
         this.#scheduleInactivityTimer();
       }
 
@@ -697,6 +702,7 @@ export class VaultSessionManager {
       this.#decryptedPayload = created.payload;
       this.#vaultExists = true;
       this.#revision = nextRevision;
+      this.#mutationSeq += 1;
       this.#lastLockReason = null;
       this.#status = "unlocked";
       this.#scheduleInactivityTimer();
@@ -720,6 +726,99 @@ export class VaultSessionManager {
    */
   async getEncryptedRecord(): Promise<LocalVaultRecord | null> {
     return this.#storage.readEncrypted();
+  }
+
+  getMutationSeq(): number {
+    return this.#mutationSeq;
+  }
+
+  /**
+   * Re-seals the current in-memory decrypted payload with a fresh 96-bit nonce
+   * bound to the target sync accountId and server revision AAD, without mutating
+   * local storage until the server confirms the PUT succeeded.
+   */
+  async sealForSync(
+    accountId: string,
+    targetRevision: number,
+  ): Promise<
+    | { ok: true; record: LocalVaultRecord; mutationSeq: number }
+    | { ok: false; error: string }
+  > {
+    if (
+      this.#status !== "unlocked" ||
+      !this.#vaultEncryptionKey ||
+      !this.#salt ||
+      !this.#activeKdfParams ||
+      !this.#vaultId ||
+      !this.#decryptedPayload
+    ) {
+      return { ok: false, error: "Unlock the vault before syncing." };
+    }
+    if (!accountId || accountId.trim().length === 0) {
+      return { ok: false, error: "Missing sync account identifier." };
+    }
+    if (!Number.isInteger(targetRevision) || targetRevision < 1) {
+      return { ok: false, error: "Invalid target sync revision." };
+    }
+
+    const mutationSeq = this.#mutationSeq;
+    const vaultId = this.#vaultId;
+
+    try {
+      const envelope = await this.#cryptoOps.sealVaultEnvelopeWithKey(
+        this.#decryptedPayload,
+        this.#vaultEncryptionKey,
+        this.#salt,
+        this.#activeKdfParams,
+        {
+          accountId,
+          vaultId,
+          revision: targetRevision,
+        },
+      );
+
+      const record = localVaultRecordSchema.parse({
+        format: LOCAL_VAULT_FORMAT,
+        version: CRYPTO_VERSION,
+        accountId,
+        vaultId,
+        revision: targetRevision,
+        updatedAt: new Date().toISOString(),
+        envelope,
+      });
+
+      return { ok: true, record, mutationSeq };
+    } catch {
+      return { ok: false, error: "Failed to encrypt vault for sync." };
+    }
+  }
+
+  /**
+   * Persists a server-confirmed synced encrypted record so local storage stays
+   * aligned with the remote AAD context ({ accountId, vaultId, revision }).
+   * Skips overwriting if a newer local mutation happened while the PUT was in flight.
+   */
+  async commitSyncedRecord(
+    record: LocalVaultRecord,
+    expectedMutationSeq: number,
+  ): Promise<boolean> {
+    if (this.#status !== "unlocked" || this.#mutationSeq !== expectedMutationSeq) {
+      return false;
+    }
+
+    const validated = localVaultRecordSchema.parse(record);
+    await this.#storage.writeEncrypted(validated);
+
+    if (this.#status === "unlocked" && this.#mutationSeq === expectedMutationSeq) {
+      this.#accountId = validated.accountId;
+      this.#vaultId = validated.vaultId;
+      this.#revision = validated.revision;
+      this.#vaultExists = true;
+      this.#emit();
+      return true;
+    }
+
+    return false;
   }
 
   /**
@@ -778,6 +877,7 @@ export class VaultSessionManager {
       this.#decryptedPayload = opened.payload;
       this.#vaultExists = true;
       this.#revision = remote.revision;
+      this.#mutationSeq += 1;
       this.#lastLockReason = null;
       this.#status = "unlocked";
       this.#scheduleInactivityTimer();

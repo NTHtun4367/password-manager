@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 
-test("full zero-knowledge vault E2E lifecycle", async ({ page }) => {
+test("full zero-knowledge vault E2E lifecycle", async ({ page, browser }) => {
   const masterPassword = "E2E-Correct-Horse-Battery-Staple!";
   const backupPassword = "E2E-Encrypted-Backup-Passphrase!";
 
@@ -116,19 +116,40 @@ test("full zero-knowledge vault E2E lifecycle", async ({ page }) => {
   expect(JSON.parse(exportedRaw).envelopeSha256).toMatch(/^[0-9a-f]{64}$/);
   await page.getByRole("button", { name: "Close", exact: true }).click();
 
-  // 7. Restore backup into a clean fresh vault session and verify recovered entry.
+  // 7. Refresh browser: vault MUST lock (wiping in-memory decrypted state)
+  // while retaining the encrypted vault in IndexedDB — never losing data.
   await page.reload();
-  await expect(
-    page.getByRole("heading", { name: "Create Local Encrypted Vault" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Restore backup" }).click();
-  await page
-    .getByLabel("Backup file (.pmvault.json)")
-    .setInputFiles(downloadPath!);
-  await expect(page.getByText(/Checksum verified/i)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Unlock Vault" })).toBeVisible();
+  await expect(page.getByTestId("sync-status-indicator")).toHaveText(/Local Only/);
+  await expect(page.getByText("GitHub Enterprise")).toHaveCount(0);
 
-  await page.getByLabel("Backup Password", { exact: true }).fill(backupPassword);
-  await page.getByRole("button", { name: "Verify & Restore" }).click();
+  // Confirm IndexedDB stores ONLY the encrypted envelope (zero plaintext leaks).
+  const rawStoredRecord = await page.evaluate(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        const req = indexedDB.open("vaultzero-encrypted-vault", 1);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction("vault", "readonly");
+          const getReq = tx.objectStore("vault").get("primary");
+          getReq.onerror = () => reject(getReq.error);
+          getReq.onsuccess = () => {
+            db.close();
+            resolve(JSON.stringify(getReq.result ?? null));
+          };
+        };
+      }),
+  );
+  expect(rawStoredRecord).not.toBe("null");
+  expect(rawStoredRecord).not.toContain("GitHub Enterprise");
+  expect(rawStoredRecord).not.toContain("alice@corp.example.com");
+  expect(rawStoredRecord).not.toContain(generatedPassword ?? "NONEMPTY");
+  expect(rawStoredRecord).not.toContain(masterPassword);
+
+  // Unlocking after refresh restores all saved entries intact.
+  await page.getByLabel("Master Password").fill(masterPassword);
+  await page.getByRole("button", { name: "Unlock Vault" }).click();
   await expect(page.getByRole("heading", { name: "Your Vault" })).toBeVisible();
   await expect(
     page
@@ -137,4 +158,37 @@ test("full zero-knowledge vault E2E lifecycle", async ({ page }) => {
   ).toBeVisible();
   await page.getByRole("button", { name: "Reveal password" }).click();
   await expect(page.getByTestId("detail-password")).toHaveText(generatedPassword ?? "");
+
+  // 8. Restore backup into a clean fresh browser context and verify recovered entry.
+  const freshContext = await browser.newContext({
+    baseURL: "http://127.0.0.1:3100",
+    acceptDownloads: true,
+  });
+  try {
+    const freshPage = await freshContext.newPage();
+    await freshPage.goto("/");
+    await expect(
+      freshPage.getByRole("heading", { name: "Create Local Encrypted Vault" }),
+    ).toBeVisible();
+    await freshPage.getByRole("button", { name: "Restore backup" }).click();
+    await freshPage
+      .getByLabel("Backup file (.pmvault.json)")
+      .setInputFiles(downloadPath!);
+    await expect(freshPage.getByText(/Checksum verified/i)).toBeVisible();
+
+    await freshPage.getByLabel("Backup Password", { exact: true }).fill(backupPassword);
+    await freshPage.getByRole("button", { name: "Verify & Restore" }).click();
+    await expect(freshPage.getByRole("heading", { name: "Your Vault" })).toBeVisible();
+    await expect(
+      freshPage
+        .getByRole("list", { name: "Vault entries" })
+        .getByRole("button", { name: /GitHub Enterprise/i }),
+    ).toBeVisible();
+    await freshPage.getByRole("button", { name: "Reveal password" }).click();
+    await expect(freshPage.getByTestId("detail-password")).toHaveText(
+      generatedPassword ?? "",
+    );
+  } finally {
+    await freshContext.close();
+  }
 });

@@ -18,10 +18,30 @@ export const notFoundHandler: RequestHandler = (_req, res) => {
   res.status(404).json(body);
 };
 
+function isDatabaseUnavailableError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  const dbErrorNames = new Set([
+    "MongoNotConnectedError",
+    "MongoServerSelectionError",
+    "MongoNetworkError",
+    "MongoNetworkTimeoutError",
+    "MongooseServerSelectionError",
+  ]);
+  if (dbErrorNames.has(err.name)) {
+    return true;
+  }
+  return (
+    err.message.includes("Client must be connected") ||
+    err.message.includes("buffering timed out")
+  );
+}
+
 export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next) => {
   const requestId = getRequestId(res.locals);
 
-  // Never leak stack traces, SQL errors, or sensitive request details to clients.
+  // Never leak stack traces, database URIs, or sensitive request details to clients.
   const isMalformedJson =
     typeof err === "object" &&
     err !== null &&
@@ -55,6 +75,19 @@ export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next
       },
     };
     res.status(413).json(body);
+    return;
+  }
+
+  if (isDatabaseUnavailableError(err)) {
+    const body: ApiErrorResponse = {
+      error: {
+        code: "SERVICE_UNAVAILABLE",
+        message:
+          "Database is temporarily unavailable. Check MongoDB connection and retry.",
+        ...(requestId ? { requestId } : {}),
+      },
+    };
+    res.status(503).json(body);
     return;
   }
 

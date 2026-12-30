@@ -1,12 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { Cloud, CloudOff, RefreshCw, Trash2, Upload, X } from "lucide-react";
+import {
+  AlertCircle,
+  Cloud,
+  CloudOff,
+  RefreshCw,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import type {
   AuthSessionResponse,
   DeviceSessionSummary,
-  EncryptedVaultEnvelope,
-  LocalVaultRecord,
 } from "@vaultzero/shared";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,221 +24,198 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ZeroKnowledgeSyncClient } from "@/lib/sync-client";
 
-export interface SyncDialogProps {
-  onGetLocalRecord: () => Promise<LocalVaultRecord | null>;
-  onApplyRemoteVault: (
-    remote: {
-      accountId: string;
-      vaultId: string;
-      revision: number;
-      updatedAt: string;
-      envelope: EncryptedVaultEnvelope;
-    },
-    masterPassword: string,
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
-  onClose: () => void;
+export type SyncConnectionState =
+  | "local-only"
+  | "syncing"
+  | "synced"
+  | "error";
+
+export interface SyncStatus {
+  state: SyncConnectionState;
+  label: string;
+  message: string | null;
+  email: string | null;
+  remoteRevision: number;
+  lastSyncedAt: string | null;
 }
 
-export function SyncDialog({
-  onGetLocalRecord,
-  onApplyRemoteVault,
-  onClose,
-}: SyncDialogProps) {
-  const [client] = useState(() => new ZeroKnowledgeSyncClient());
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [deviceName, setDeviceName] = useState("VaultZero Web");
-  const [session, setSession] = useState<AuthSessionResponse | null>(null);
-  const [devices, setDevices] = useState<DeviceSessionSummary[]>([]);
-  const [remoteRevision, setRemoteRevision] = useState<number>(0);
-  const [busy, setBusy] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isOffline, setIsOffline] = useState(false);
-  const [pullPassword, setPullPassword] = useState("");
+export const LOCAL_ONLY_SYNC_STATUS: SyncStatus = Object.freeze({
+  state: "local-only",
+  label: "Local Only",
+  message: null,
+  email: null,
+  remoteRevision: 0,
+  lastSyncedAt: null,
+});
 
-  async function refreshDevices(accessToken: string) {
-    const result = await client.listSessions(accessToken);
-    if (result.status === "ok") {
-      setDevices(result.data);
-      setIsOffline(false);
-    } else if (result.status === "offline") {
-      setIsOffline(true);
-    }
-  }
+export interface SyncStatusBadgeProps {
+  status: SyncStatus;
+  onClick?: (() => void) | undefined;
+}
 
-  async function handleAuthSubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setBusy(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
+export function SyncStatusBadge({ status, onClick }: SyncStatusBadgeProps) {
+  const toneClass =
+    status.state === "synced"
+      ? "border-success/35 bg-success-muted text-success"
+      : status.state === "error"
+        ? "border-destructive/35 bg-destructive/10 text-destructive"
+        : status.state === "syncing"
+          ? "border-primary/35 bg-primary/10 text-primary"
+          : "border-border bg-muted/60 text-muted-foreground";
 
-    const pw = password;
-    setPassword("");
+  const tooltip = [
+    status.label,
+    status.email ? `Account: ${status.email}` : null,
+    status.state === "synced" ? `Server rev ${status.remoteRevision}` : null,
+    status.lastSyncedAt
+      ? `Last sync: ${new Date(status.lastSyncedAt).toLocaleString()}`
+      : null,
+    status.message,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
-    const result =
-      authMode === "register"
-        ? await client.register(email, pw, deviceName)
-        : await client.login(email, pw, deviceName);
-
-    setBusy(false);
-
-    if (result.status === "offline") {
-      setIsOffline(true);
-      setErrorMessage(result.message);
-      return;
-    }
-    if (result.status !== "ok") {
-      setErrorMessage(result.message);
-      return;
-    }
-
-    setIsOffline(false);
-    setSession(result.data);
-    setStatusMessage(`Signed in as ${result.data.user.email} (in-memory token).`);
-    await refreshDevices(result.data.accessToken);
-
-    const remote = await client.pullVault(result.data.accessToken);
-    if (remote.status === "ok") {
-      setRemoteRevision(remote.data.revision);
-    }
-  }
-
-  async function handlePush() {
-    if (!session) return;
-    setBusy(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
-
-    const localRecord = await onGetLocalRecord();
-    if (!localRecord) {
-      setBusy(false);
-      setErrorMessage("No local encrypted vault record is available to push.");
-      return;
-    }
-
-    const res = await client.pushVault(
-      session.accessToken,
-      localRecord.vaultId,
-      remoteRevision,
-      localRecord.envelope,
+  const icon =
+    status.state === "synced" ? (
+      <Cloud className="size-3.5 shrink-0" aria-hidden="true" />
+    ) : status.state === "syncing" ? (
+      <RefreshCw className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+    ) : status.state === "error" ? (
+      <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+    ) : (
+      <CloudOff className="size-3.5 shrink-0" aria-hidden="true" />
     );
-    setBusy(false);
 
-    if (res.status === "offline") {
-      setIsOffline(true);
-      setErrorMessage(res.message);
-      return;
-    }
-    if (res.status === "conflict") {
-      setRemoteRevision(res.currentRevision);
-      setErrorMessage(
-        `${res.message} (server revision: ${res.currentRevision}).`,
-      );
-      return;
-    }
-    if (res.status === "unauthorized") {
-      setSession(null);
-      setErrorMessage(res.message);
-      return;
-    }
-    if (res.status !== "ok") {
-      setErrorMessage(res.message);
-      return;
-    }
+  const content = (
+    <>
+      {icon}
+      <span className="truncate">{status.label}</span>
+    </>
+  );
 
-    setIsOffline(false);
-    setRemoteRevision(res.data.revision);
-    setStatusMessage(`Encrypted vault pushed (server revision ${res.data.revision}).`);
-  }
-
-  async function handlePull() {
-    if (!session) return;
-    setBusy(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
-
-    const res = await client.pullVault(session.accessToken);
-    if (res.status === "offline") {
-      setBusy(false);
-      setIsOffline(true);
-      setErrorMessage(res.message);
-      return;
-    }
-    if (res.status === "unauthorized") {
-      setBusy(false);
-      setSession(null);
-      setErrorMessage(res.message);
-      return;
-    }
-    if (res.status !== "ok") {
-      setBusy(false);
-      setErrorMessage(res.message);
-      return;
-    }
-
-    setIsOffline(false);
-    setRemoteRevision(res.data.revision);
-
-    if (!res.data.envelope || !res.data.vaultId || !res.data.updatedAt) {
-      setBusy(false);
-      setStatusMessage("No remote encrypted vault exists yet. Push to create one.");
-      return;
-    }
-
-    const pw = pullPassword;
-    setPullPassword("");
-    if (!pw) {
-      setBusy(false);
-      setErrorMessage("Enter your master password to decrypt the pulled vault.");
-      return;
-    }
-
-    const applied = await onApplyRemoteVault(
-      {
-        accountId: session.user.id,
-        vaultId: res.data.vaultId,
-        revision: res.data.revision,
-        updatedAt: res.data.updatedAt,
-        envelope: res.data.envelope,
-      },
-      pw,
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title={tooltip}
+        data-testid="sync-status-indicator"
+        className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${toneClass}`}
+      >
+        {content}
+      </button>
     );
-    setBusy(false);
-
-    if (!applied.ok) {
-      setErrorMessage(applied.error);
-      return;
-    }
-    setStatusMessage(`Pulled and verified remote revision ${res.data.revision}.`);
   }
 
-  async function handleRevokeSession(sessionId: string) {
-    if (!session) return;
-    setBusy(true);
-    setErrorMessage(null);
-    const res = await client.revokeSession(session.accessToken, sessionId);
-    setBusy(false);
-    if (res.status !== "ok") {
-      setErrorMessage(res.message);
-      return;
-    }
-    if (sessionId === session.session.id) {
-      setSession(null);
-      setDevices([]);
-      setStatusMessage("Current device session revoked.");
-      return;
-    }
-    await refreshDevices(session.accessToken);
-    setStatusMessage("Device session revoked.");
+  return (
+    <span
+      title={tooltip}
+      data-testid="sync-status-indicator"
+      className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${toneClass}`}
+    >
+      {content}
+    </span>
+  );
+}
+
+export interface SyncErrorBannerProps {
+  status: SyncStatus;
+  onOpenSync?: (() => void) | undefined;
+}
+
+export function SyncErrorBanner({ status, onOpenSync }: SyncErrorBannerProps) {
+  if (status.state !== "error" || !status.message) {
+    return null;
   }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
+      role="alert"
+      data-testid="sync-error-banner"
+      className="flex flex-wrap items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive sm:px-6"
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+        <span className="break-words">
+          <strong>Sync Error:</strong> {status.message}
+        </span>
+      </span>
+      {onOpenSync ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-6 border-destructive/35 px-2 text-xs text-destructive hover:bg-destructive/10"
+          onClick={onOpenSync}
+        >
+          Sync settings
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+export interface SyncDialogProps {
+  apiBaseUrl: string;
+  session: AuthSessionResponse | null;
+  devices: ReadonlyArray<DeviceSessionSummary>;
+  syncStatus: SyncStatus;
+  busy: boolean;
+  isVaultUnlocked: boolean;
+  statusMessage: string | null;
+  errorMessage: string | null;
+  onAuth: (
+    mode: "login" | "register",
+    email: string,
+    masterPassword: string,
+    deviceName: string,
+  ) => Promise<void>;
+  onSignOut: () => void;
+  onPush: () => Promise<void>;
+  onPull: (masterPassword: string) => Promise<void>;
+  onRevokeSession: (sessionId: string) => Promise<void>;
+  onClose: () => void;
+}
+
+export function SyncDialog({
+  apiBaseUrl,
+  session,
+  devices,
+  syncStatus,
+  busy,
+  isVaultUnlocked,
+  statusMessage,
+  errorMessage,
+  onAuth,
+  onSignOut,
+  onPush,
+  onPull,
+  onRevokeSession,
+  onClose,
+}: SyncDialogProps) {
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [deviceName, setDeviceName] = useState("VaultZero Web");
+  const [pullPassword, setPullPassword] = useState("");
+
+  async function handleAuthSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const pw = password;
+    setPassword("");
+    await onAuth(authMode, email.trim(), pw, deviceName.trim() || "VaultZero Web");
+  }
+
+  async function handlePullClick() {
+    const pw = pullPassword;
+    setPullPassword("");
+    await onPull(pw);
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm dark:bg-black/65"
       onKeyDown={(e) => {
         if (e.key === "Escape") onClose();
       }}
@@ -246,18 +229,26 @@ export function SyncDialog({
         <CardHeader>
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <CardTitle id="sync-dialog-title" className="flex items-center gap-2">
-                {isOffline ? (
-                  <CloudOff className="size-4 text-muted-foreground" aria-hidden="true" />
-                ) : (
-                  <Cloud className="size-4 text-muted-foreground" aria-hidden="true" />
-                )}
-                Zero-Knowledge Sync
-              </CardTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle id="sync-dialog-title" className="flex items-center gap-2">
+                  {syncStatus.state === "error" ? (
+                    <AlertCircle className="size-4 text-destructive" aria-hidden="true" />
+                  ) : syncStatus.state === "synced" ? (
+                    <Cloud className="size-4 text-success" aria-hidden="true" />
+                  ) : (
+                    <CloudOff className="size-4 text-muted-foreground" aria-hidden="true" />
+                  )}
+                  Zero-Knowledge Sync
+                </CardTitle>
+                <SyncStatusBadge status={syncStatus} />
+              </div>
               <CardDescription>
                 Only your HKDF-derived Auth Key and encrypted vault blob leave this
                 device. Your local vault continues working offline.
               </CardDescription>
+              <p className="font-mono text-[11px] text-muted-foreground">
+                API: {apiBaseUrl}
+              </p>
             </div>
             <Button
               type="button"
@@ -307,7 +298,7 @@ export function SyncDialog({
                 <Input
                   id="sync-password"
                   type="password"
-                  autoComplete="current-password"
+                  autoComplete={authMode === "register" ? "new-password" : "current-password"}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -335,20 +326,23 @@ export function SyncDialog({
           ) : (
             <div className="flex flex-col gap-4">
               <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/30 p-3 text-xs">
-                <div>
-                  <p className="font-medium text-foreground">{session.user.email}</p>
+                <div className="min-w-0">
+                  <p className="truncate font-medium text-foreground">
+                    {session.user.email}
+                  </p>
                   <p className="text-muted-foreground">
-                    Server revision: {remoteRevision}
+                    Server revision: {syncStatus.remoteRevision}
+                    {syncStatus.lastSyncedAt
+                      ? ` · Synced ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString()}`
+                      : ""}
                   </p>
                 </div>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => {
-                    setSession(null);
-                    setDevices([]);
-                  }}
+                  onClick={onSignOut}
+                  disabled={busy}
                 >
                   Sign out
                 </Button>
@@ -356,25 +350,35 @@ export function SyncDialog({
 
               <div className="flex flex-col gap-2">
                 <Label htmlFor="pull-password" className="text-xs text-muted-foreground">
-                  Master password (required only when pulling & decrypting remote changes)
+                  Master password (required only when pulling &amp; decrypting remote changes)
                 </Label>
                 <Input
                   id="pull-password"
                   type="password"
+                  autoComplete="current-password"
                   value={pullPassword}
                   onChange={(e) => setPullPassword(e.target.value)}
                   placeholder="Enter master password to pull"
                   disabled={busy}
                 />
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" onClick={() => void handlePush()} disabled={busy}>
+                  <Button
+                    size="sm"
+                    onClick={() => void onPush()}
+                    disabled={busy || !isVaultUnlocked}
+                    title={
+                      isVaultUnlocked
+                        ? "Push encrypted vault to MongoDB"
+                        : "Unlock vault before pushing local changes"
+                    }
+                  >
                     <Upload className="size-3.5" aria-hidden="true" />
                     Push encrypted vault
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void handlePull()}
+                    onClick={() => void handlePullClick()}
                     disabled={busy}
                   >
                     <RefreshCw className="size-3.5" aria-hidden="true" />
@@ -408,7 +412,7 @@ export function SyncDialog({
                           size="sm"
                           variant="ghost"
                           disabled={busy}
-                          onClick={() => void handleRevokeSession(device.id)}
+                          onClick={() => void onRevokeSession(device.id)}
                           aria-label={`Revoke session ${device.deviceName}`}
                         >
                           <Trash2 className="size-3.5" aria-hidden="true" />

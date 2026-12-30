@@ -84,7 +84,7 @@ export function ExportBackupDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm dark:bg-black/65"
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           onClose();
@@ -299,7 +299,7 @@ export function RestoreBackupDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm dark:bg-black/65"
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           onClose();

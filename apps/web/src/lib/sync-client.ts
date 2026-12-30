@@ -34,8 +34,26 @@ export interface SyncClientOptions {
   kdfParams?: Argon2idParams;
 }
 
-const DEFAULT_API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? `http://127.0.0.1:4000${API_PREFIX}`;
+const DEFAULT_API_ORIGIN = "http://localhost:4000";
+
+export function resolveApiBaseUrl(rawUrl?: string): string {
+  const candidate = (
+    rawUrl ??
+    process.env.NEXT_PUBLIC_API_URL ??
+    process.env.NEXT_PUBLIC_API_BASE_URL ??
+    DEFAULT_API_ORIGIN
+  )
+    .trim()
+    .replace(/\/+$/, "");
+
+  if (candidate.length === 0) {
+    return `${DEFAULT_API_ORIGIN}${API_PREFIX}`;
+  }
+  if (candidate.endsWith(API_PREFIX)) {
+    return candidate;
+  }
+  return `${candidate}${API_PREFIX}`;
+}
 
 function isNetworkError(error: unknown): boolean {
   return error instanceof TypeError;
@@ -76,9 +94,13 @@ export class ZeroKnowledgeSyncClient {
   readonly #kdfParams: Argon2idParams;
 
   constructor(options: SyncClientOptions = {}) {
-    this.#baseUrl = (options.baseUrl ?? DEFAULT_API_BASE_URL).replace(/\/+$/, "");
+    this.#baseUrl = resolveApiBaseUrl(options.baseUrl);
     this.#fetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.#kdfParams = options.kdfParams ?? ARGON2ID_PRODUCTION_PROFILE;
+  }
+
+  get baseUrl(): string {
+    return this.#baseUrl;
   }
 
   async #requestJson(
@@ -90,14 +112,17 @@ export class ZeroKnowledgeSyncClient {
   > {
     let response: Response;
     try {
-      response = await this.#fetch(`${this.#baseUrl}${path}`, init);
+      response = await this.#fetch(`${this.#baseUrl}${path}`, {
+        credentials: "include",
+        ...init,
+      });
     } catch (error) {
       if (isNetworkError(error)) {
         return {
           ok: false,
           result: {
             status: "offline",
-            message: "Sync server is unreachable. Local vault remains available offline.",
+            message: `Sync server is unreachable at ${this.#baseUrl}. Local vault remains available offline.`,
           },
         };
       }
