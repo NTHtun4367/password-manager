@@ -22,6 +22,7 @@
     "lint": "npm run lint --workspaces",
     "typecheck": "npm run build:packages && npm run typecheck --workspaces",
     "test": "npm run test --workspaces",
+    "test:security": "node scripts/run-security-tests.mjs",
     "test:e2e": "playwright test",
     "clean": "npm run clean --workspaces",
     "db:up": "docker compose up -d mongodb",

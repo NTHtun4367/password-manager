@@ -13,7 +13,10 @@ export function sanitizeBackupFileName(rawName: string | undefined): string {
   if (!rawName) {
     return DEFAULT_BACKUP_FILE_NAME;
   }
-  const base = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, "-");
+  const base = path
+    .basename(rawName)
+    .replace(/[^a-zA-Z0-9._-]/g, "-")
+    .replace(/\.{2,}/g, "-");
   if (!base || base === "." || base === "..") {
     return DEFAULT_BACKUP_FILE_NAME;
   }

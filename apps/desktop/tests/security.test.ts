@@ -1,5 +1,16 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import {
+  ARGON2ID_DEFAULTS,
+  BACKUP_FORMAT,
+  CRYPTO_VERSION,
+  LOCAL_VAULT_FORMAT,
+  backupOpenResultSchema,
+  backupSaveResultSchema,
+  encryptedBackupSchema,
+  localVaultRecordSchema,
+} from "@vaultzero/shared";
+import { sanitizeBackupFileName } from "../src/main/backup-files.js";
 import { loadDesktopConfig } from "../src/main/config.js";
 import {
   PACKAGED_APP_ORIGIN,
@@ -231,5 +242,154 @@ describe("Electron security hardening", () => {
 
     prodHandlers.get("devtools-opened")?.();
     expect(closeDevTools).toHaveBeenCalledTimes(1);
+  });
+
+  it("fuzzes Zod IPC validators against oversized blobs, invalid JSON, path traversal, and prototype pollution", () => {
+    const validRecord = {
+      format: LOCAL_VAULT_FORMAT,
+      version: CRYPTO_VERSION,
+      accountId: "local-550e8400-e29b-41d4-a716-446655440000",
+      vaultId: "vault-660e8400-e29b-41d4-a716-446655440001",
+      revision: 1,
+      updatedAt: "2026-12-30T00:00:00.000Z",
+      envelope: {
+        version: CRYPTO_VERSION,
+        kdf: "argon2id",
+        kdfParams: { ...ARGON2ID_DEFAULTS },
+        salt: Buffer.alloc(32, 0x11).toString("base64url"),
+        cipher: "aes-256-gcm",
+        nonce: Buffer.alloc(12, 0x22).toString("base64url"),
+        ciphertext: Buffer.alloc(32, 0x33).toString("base64url"),
+        tag: Buffer.alloc(16, 0x44).toString("base64url"),
+      },
+    };
+    expect(localVaultRecordSchema.safeParse(validRecord).success).toBe(true);
+
+    // Oversized ciphertext (> 16 MiB decoded) and oversized identifiers rejected.
+    const oversizedCiphertext = "A".repeat(Math.ceil(((16 * 1024 * 1024 + 3) * 4) / 3));
+    expect(
+      localVaultRecordSchema.safeParse({
+        ...validRecord,
+        envelope: { ...validRecord.envelope, ciphertext: oversizedCiphertext },
+      }).success,
+    ).toBe(false);
+    expect(
+      localVaultRecordSchema.safeParse({
+        ...validRecord,
+        accountId: "a".repeat(129),
+      }).success,
+    ).toBe(false);
+
+    // Malformed / non-object / invalid JSON inputs rejected cleanly.
+    for (const badPayload of [null, undefined, [], "not-an-object", 123, "{invalid"]) {
+      expect(localVaultRecordSchema.safeParse(badPayload).success).toBe(false);
+      expect(encryptedBackupSchema.safeParse(badPayload).success).toBe(false);
+      expect(backupOpenResultSchema.safeParse(badPayload).success).toBe(false);
+      expect(backupSaveResultSchema.safeParse(badPayload).success).toBe(false);
+    }
+
+    // Path traversal strings rejected by IPC identifier validators & filename sanitizer.
+    const traversalStrings = [
+      "../../etc/passwd",
+      "..\\..\\Windows\\System32\\cmd.exe",
+      "vault/%2e%2e/secret",
+      "acct..other",
+      "acct\0null",
+    ];
+    for (const evil of traversalStrings) {
+      expect(
+        localVaultRecordSchema.safeParse({ ...validRecord, accountId: evil }).success,
+      ).toBe(false);
+      expect(
+        localVaultRecordSchema.safeParse({ ...validRecord, vaultId: evil }).success,
+      ).toBe(false);
+      const sanitized = sanitizeBackupFileName(evil);
+      expect(sanitized).not.toContain("..");
+      expect(sanitized).not.toContain("/");
+      expect(sanitized).not.toContain("\\");
+    }
+
+    // Prototype pollution keys (__proto__, constructor, prototype) rejected via strictObject.
+    const protoRootRecord = JSON.parse(
+      `{${JSON.stringify("__proto__")}:{"polluted":true},${JSON.stringify(validRecord).slice(1)}`,
+    );
+    expect(localVaultRecordSchema.safeParse(protoRootRecord).success).toBe(false);
+
+    const protoNestedEnvelope = JSON.parse(
+      `{"version":1,"kdf":"argon2id","kdfParams":{"memoryKiB":65536,"iterations":3,"parallelism":1,"__proto__":{"polluted":true}},"salt":"${validRecord.envelope.salt}","cipher":"aes-256-gcm","nonce":"${validRecord.envelope.nonce}","ciphertext":"${validRecord.envelope.ciphertext}","tag":"${validRecord.envelope.tag}"}`,
+    );
+    expect(
+      localVaultRecordSchema.safeParse({
+        ...validRecord,
+        envelope: protoNestedEnvelope,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      localVaultRecordSchema.safeParse({
+        ...validRecord,
+        constructor: { prototype: { polluted: true } },
+      }).success,
+    ).toBe(false);
+
+    const validBackup = {
+      format: BACKUP_FORMAT,
+      version: CRYPTO_VERSION,
+      createdAt: "2026-12-30T00:00:00.000Z",
+      entryCount: 0,
+      envelopeSha256: "a".repeat(64),
+      envelope: validRecord.envelope,
+    };
+    expect(encryptedBackupSchema.safeParse(validBackup).success).toBe(true);
+    const protoBackup = JSON.parse(
+      `{"__proto__":{"polluted":true},${JSON.stringify(validBackup).slice(1)}`,
+    );
+    expect(encryptedBackupSchema.safeParse(protoBackup).success).toBe(false);
+    expect(
+      encryptedBackupSchema.safeParse({
+        ...validBackup,
+        constructor: { polluted: true },
+      }).success,
+    ).toBe(false);
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+  });
+
+  it("blocks dangerous schemes and credential-embedded URLs from shell.openExternal", () => {
+    const blockedUrls = [
+      "javascript:alert(1)",
+      "file:///C:/Windows/System32/cmd.exe",
+      "data:text/html,<script>alert(1)</script>",
+      "smb://evil.example/share",
+      "https://user:pass@evil.com",
+      "https://user@evil.com",
+      "https://:pass@evil.com",
+    ];
+
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    let windowOpenHandler: ((details: { url: string }) => { action: string }) | undefined;
+    const openExternal = vi.fn();
+
+    hardenWebContents(
+      {
+        setWindowOpenHandler: (fn: (details: { url: string }) => { action: string }) => {
+          windowOpenHandler = fn;
+        },
+        on: (event: string, fn: (...args: unknown[]) => void) => {
+          handlers.set(event, fn);
+        },
+      } as never,
+      PACKAGED_APP_ORIGIN,
+      openExternal,
+    );
+
+    for (const url of blockedUrls) {
+      expect(isSafeExternalUrl(url)).toBe(false);
+      expect(windowOpenHandler?.({ url })).toEqual({ action: "deny" });
+      const preventDefault = vi.fn();
+      handlers.get("will-navigate")?.({ preventDefault }, url);
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+    }
+
+    expect(openExternal).not.toHaveBeenCalled();
   });
 });

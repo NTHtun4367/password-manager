@@ -3,6 +3,28 @@ import type { ApiErrorResponse } from "@vaultzero/shared";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+function isUnsafeKeyName(key: string): boolean {
+  if (key.startsWith("$") || key.includes(".") || FORBIDDEN_KEYS.has(key)) {
+    return true;
+  }
+
+  // Express 5 defaults to the "simple" query parser, leaving bracketed keys like
+  // "filter[$ne]" flat. Inspect bracket segments too so operator/prototype keys fail closed.
+  const bracketPattern = /\[([^\]]*)\]/g;
+  let match: RegExpExecArray | null;
+  while ((match = bracketPattern.exec(key)) !== null) {
+    const segment = match[1] ?? "";
+    if (
+      segment.startsWith("$") ||
+      segment.includes(".") ||
+      FORBIDDEN_KEYS.has(segment)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function containsUnsafeKey(value: unknown, depth = 0): boolean {
   if (depth > 16 || value === null || typeof value !== "object") {
     return false;
@@ -13,7 +35,7 @@ function containsUnsafeKey(value: unknown, depth = 0): boolean {
   }
 
   for (const key of Object.keys(value)) {
-    if (key.startsWith("$") || key.includes(".") || FORBIDDEN_KEYS.has(key)) {
+    if (isUnsafeKeyName(key)) {
       return true;
     }
     const nested = (value as Record<string, unknown>)[key];

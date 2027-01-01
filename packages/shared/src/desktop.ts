@@ -40,8 +40,22 @@ export const LOCAL_VAULT_FORMAT = "vaultzero-local-vault" as const;
 export const systemLockReasonSchema = z.enum(["suspend", "lock-screen"]);
 export type SystemLockReason = z.infer<typeof systemLockReasonSchema>;
 
+const safeLocalIdentifierSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine(
+    (value) =>
+      !/[/\\\0]/.test(value) &&
+      !value.includes("..") &&
+      value !== "." &&
+      !/%2e/i.test(value) &&
+      !/%5c/i.test(value),
+    { error: "Identifier contains disallowed path traversal characters." },
+  );
+
 export const verifiedSyncRevisionSchema = z.strictObject({
-  accountId: z.string().min(1).max(128),
+  accountId: safeLocalIdentifierSchema,
   revision: z.number().int().min(0).max(0xffff_ffff),
 });
 
@@ -55,8 +69,8 @@ export type VerifiedSyncRevision = z.infer<typeof verifiedSyncRevisionSchema>;
 export const localVaultRecordSchema = z.strictObject({
   format: z.literal(LOCAL_VAULT_FORMAT),
   version: z.literal(1),
-  accountId: z.string().min(1).max(128),
-  vaultId: z.string().min(1).max(128),
+  accountId: safeLocalIdentifierSchema,
+  vaultId: safeLocalIdentifierSchema,
   revision: z.number().int().min(1).max(0xffff_ffff),
   updatedAt: z.iso.datetime({ offset: false }),
   envelope: encryptedVaultEnvelopeSchema,
